@@ -34,7 +34,7 @@ class Game private constructor(
     val stage: StageDef?,
     startRows: Int,
     val seed: Long,
-    /** Score Attack: frames of play allowed. 0 = no clock. */
+    /** Score Attack and rush stages: frames of play allowed. 0 = no clock. */
     val timeLimit: Int = 0,
     /** Puzzles: swaps allowed. 0 = as many as you like. */
     val moveLimit: Int = 0,
@@ -63,15 +63,24 @@ class Game private constructor(
         const val FEVER_FRAMES = 480
         private const val BLOCK_FIRST = 1200
 
+        /** Frames between the showers of blockers in a stage that has them. */
+        private const val RAIN_EVERY = 1080
+        const val MAX_FROZEN = 12
+        const val HURRY_LEVELS = 9
+        private const val SHOVE_FRAMES_PER_ROW = 18
+
         fun infinite(difficulty: Difficulty, startLevel: Int, seed: Long): Game =
             Game(GameMode.INFINITE, difficulty, difficulty.kinds, startLevel, null, 6, seed)
 
-        private const val SAVE_VERSION = 2
+        /** Version 2 is the same without the two counters at the end; games saved by it can still be picked up. */
+        private const val SAVE_VERSION = 3
+        private const val OLDEST_SAVE = 2
 
         /** The game [saved] by [save], or null if the text is not one this version can read. */
         fun restore(saved: String): Game? = try {
             val v = saved.split(',').iterator()
-            if (v.next().toInt() != SAVE_VERSION) {
+            val version = v.next().toInt()
+            if (version !in OLDEST_SAVE..SAVE_VERSION) {
                 null
             } else {
                 val mode = GameMode.entries[v.next().toInt()]
@@ -84,9 +93,9 @@ class Game private constructor(
                     GameMode.STAGE -> stage(Stages.get(stageNumber), seed)
                     GameMode.TIMED -> Game(mode, difficulty, kinds, 1, null, 6, seed, timeLimit = timeLimit)
                     GameMode.INFINITE -> Game(mode, difficulty, kinds, 1, null, 6, seed)
-                    GameMode.PUZZLE -> null
+                    GameMode.PUZZLE, GameMode.BOSS -> null
                 }
-                g?.load(v)
+                g?.load(v, version)
                 g
             }
         } catch (e: Exception) {
@@ -94,7 +103,11 @@ class Game private constructor(
         }
 
         fun stage(def: StageDef, seed: Long): Game =
-            Game(GameMode.STAGE, def.timing, def.kinds, def.speedLevel, def, def.startRows, seed)
+            Game(GameMode.STAGE, def.timing, def.kinds, def.speedLevel, def, def.startRows, seed, timeLimit = def.timeLimit)
+
+        /** A boss fight's well: like Infinite, but it keeps to one speed and only the boss makes trouble in it. */
+        fun boss(def: BossDef, seed: Long): Game =
+            Game(GameMode.BOSS, def.timing, def.kinds, def.speedLevel, null, 5, seed).also { it.selfBlocks = false }
 
         /** Score Attack: like Infinite, but it ends when the clock does. */
         fun timed(difficulty: Difficulty, startLevel: Int, seed: Long, frames: Int = TIMED_FRAMES): Game =
@@ -202,6 +215,25 @@ class Game private constructor(
     var blocksBroken = 0
         private set
 
+    /** Tiles cleared of the kind a collecting stage asks for. */
+    var collected = 0
+        private set
+
+    /** Times four or more tiles have gone at once. */
+    var combosMade = 0
+        private set
+
+    /** A stage lost to its clock and not to the stack. */
+    val outOfTime: Boolean get() = mode == GameMode.STAGE && timeLimit > 0 && phase == Phase.GAME_OVER && grace > 0
+
+    /** Boss fights: rows still to be shoved up from below, and frames of hurry (a faster rise) left. */
+    var shoveRows = 0
+        private set
+    var hurryFrames = 0
+        private set
+
+    fun frozenCount(): Int = grid.sumOf { row -> row.count { it.frozen } }
+
     fun blockCount(): Int {
         var n = 0
         for (r in 0 until ROWS) for (c in 0 until COLS) if (grid[r][c].kind == Tile.BLOCK) n++
@@ -249,6 +281,85 @@ class Game private constructor(
         phase = Phase.PLAYING
         refreshFlags()
         return true
+    }
+
+    // ---------------------------------------------------------------- what a boss can do to this well
+
+    /** The resting tiles a boss can get at: not blockers, and not the one in the player's hand. */
+    private fun reachable(test: (Tile) -> Boolean = { true }): ArrayList<Tile> {
+        val out = ArrayList<Tile>()
+        for (r in 0 until ROWS) for (c in 0 until COLS) {
+            val t = grid[r][c]
+            if (t.isResting && !t.isBlock && t.id != grabbedId && test(t)) out += t
+        }
+        return out
+    }
+
+    private fun pick(from: ArrayList<Tile>, n: Int, act: (Tile) -> Unit): Int {
+        var done = 0
+        while (done < n && from.isNotEmpty()) {
+            act(from.removeAt(rng.nextInt(from.size)))
+            done++
+        }
+        return done
+    }
+
+    /** Freezes up to [n] tiles, never more than [MAX_FROZEN] at a time in all. Returns how many. */
+    fun freezeTiles(n: Int): Int = pick(reachable { !it.frozen && !it.power }, min(n, MAX_FROZEN - frozenCount())) { it.frozen = true }
+
+    /** Splashes ink over up to [n] tiles, which hides what they are for [frames]. Returns how many. */
+    fun inkTiles(n: Int, frames: Int): Int = pick(reachable { it.ink == 0 }, n) { it.ink = frames }
+
+    /** Pushes [rows] whole rows up from below, as soon as the board lets them. */
+    fun shove(rows: Int) {
+        shoveRows = min(shoveRows + rows, 4)
+    }
+
+    /** Makes the stack rise as if it were [HURRY_LEVELS] speed levels on, for [frames]. */
+    fun hurry(frames: Int) {
+        hurryFrames = max(hurryFrames, frames)
+    }
+
+    /**
+     * Mixes up the tiles in the top [rows] rows of the stack: they trade kinds with each other, never so that
+     * three come to lie in a line. Returns how many changed.
+     */
+    fun shuffleTop(rows: Int): Int {
+        val height = stackHeight()
+        val cells = ArrayList<Tile>()
+        for (r in max(0, height - rows) until height) for (c in 0 until COLS) {
+            val t = grid[r][c]
+            if (t.isResting && !t.isBlock && !t.frozen && !t.power && t.id != grabbedId) cells += t
+        }
+        val before = IntArray(cells.size) { cells[it].kind }
+        repeat(30) {
+            for (i in cells.size - 1 downTo 1) {
+                val j = rng.nextInt(i + 1)
+                val k = cells[i].kind
+                cells[i].kind = cells[j].kind
+                cells[j].kind = k
+            }
+            if (!anyLine()) return cells.indices.count { cells[it].kind != before[it] }
+        }
+        for (i in cells.indices) cells[i].kind = before[i]
+        return 0
+    }
+
+    /** Whether three resting tiles of a kind lie in a line anywhere. */
+    private fun anyLine(): Boolean {
+        for (r in 0 until ROWS) for (c in 0 until COLS) {
+            val t = grid[r][c]
+            if (!t.isMatchable) continue
+            for (d in intArrayOf(0, 2)) { // up, and to the right
+                val r2 = r + 2 * DR[d]
+                val c2 = c + 2 * DC[d]
+                if (r2 >= ROWS || c2 >= COLS) continue
+                val a = grid[r + DR[d]][c + DC[d]]
+                val b = grid[r2][c2]
+                if (a.isMatchable && b.isMatchable && a.kind == t.kind && b.kind == t.kind) return true
+            }
+        }
+        return false
     }
 
     private fun gain(points: Int) {
@@ -436,6 +547,7 @@ class Game private constructor(
     private fun step() {
         frames++
         if (feverFrames > 0) feverFrames--
+        if (hurryFrames > 0) hurryFrames--
         rise()
         if (phase != Phase.PLAYING) return
         dropBlocks()
@@ -450,7 +562,10 @@ class Game private constructor(
         if (stopFrames > 0 && !clearing) stopFrames--
         checkStageClear()
         checkPuzzle()
-        if (timeLimit > 0 && frames >= timeLimit && phase == Phase.PLAYING) {
+        if (timeLimit > 0 && frames >= timeLimit && phase == Phase.PLAYING && mode == GameMode.STAGE) {
+            // a rush stage lets what is already going off finish: it may be just enough
+            if (!settling) endGame()
+        } else if (timeLimit > 0 && frames >= timeLimit && phase == Phase.PLAYING) {
             phase = Phase.TIME_UP
             grabbedId = 0
             emit(EventType.TIME_UP)
@@ -473,6 +588,17 @@ class Game private constructor(
 
     private fun rise() {
         val canRise = !settling && !topOccupied
+        if (shoveRows > 0) {
+            // a boss is pushing: the stack goes up whatever pause the player has earned, but never right to the top
+            if (stackHeight() >= DANGER_HEIGHT) {
+                shoveRows = 0
+            } else if (canRise) {
+                val rows = rowsRisen
+                advance(perFrame(SHOVE_FRAMES_PER_ROW), manual = false)
+                if (rowsRisen != rows) shoveRows--
+                return
+            }
+        }
         if (raiseHeld && canRise && raiseAllowed) manualRaise = true
         if (manualRaise && canRise) {
             // Raising by hand gives up whatever pause the player had earned.
@@ -489,7 +615,8 @@ class Game private constructor(
                         return
                     }
                 } else {
-                    advance(perFrame(Speed.framesPerRow[level]), manual = false)
+                    val pace = if (hurryFrames > 0) min(Speed.MAX_LEVEL, level + HURRY_LEVELS) else level
+                    advance(perFrame(Speed.framesPerRow[pace]), manual = false)
                 }
             }
         }
@@ -540,6 +667,7 @@ class Game private constructor(
         for (r in 0 until ROWS) {
             for (c in 0 until COLS) {
                 val t = grid[r][c]
+                if (t.ink > 0) t.ink--
                 when (t.state) {
                     TileState.NORMAL -> Unit
                     TileState.SWAPPING -> if (--t.timer <= 0) {
@@ -604,10 +732,11 @@ class Game private constructor(
      * some from time to time: in Infinite above Easy once the speed is up, and in survival stages.
      */
     private fun dropBlocks() {
-        val selfSends = selfBlocks && ((mode == GameMode.INFINITE && difficulty != Difficulty.EASY && level >= 6) || stage?.goal == Goal.SURVIVE)
+        val rain = stage?.rain ?: 0
+        val selfSends = selfBlocks && ((mode == GameMode.INFINITE && difficulty != Difficulty.EASY && level >= 6) || stage?.goal == Goal.SURVIVE || rain > 0)
         if (selfSends && --blockClock <= 0) {
-            blockClock = max(420, 960 - level * 12)
-            pendingBlocks = min(pendingBlocks + 3 + level / 12, 36)
+            blockClock = if (rain > 0) RAIN_EVERY else max(420, 960 - level * 12)
+            pendingBlocks = min(pendingBlocks + (if (rain > 0) rain else 3 + level / 12), 36)
         }
         if (blockWait > 0) blockWait--
         if (pendingBlocks == 0 || blockWait > 0 || settling) return
@@ -656,6 +785,7 @@ class Game private constructor(
     }
 
     private fun remove(r: Int, c: Int) {
+        if (stage != null && grid[r][c].kind == stage.collect) collected++
         grid[r][c].clear()
         tilesCleared++
         if ((mode == GameMode.INFINITE || mode == GameMode.TIMED) && level < Speed.MAX_LEVEL) {
@@ -850,11 +980,13 @@ class Game private constructor(
             t.comboSize = group
             t.chainIndex = step
             t.frozen = false
+            t.ink = 0
             // A chain stays alive for as long as any tile carries this mark.
             t.chaining = isChain
         }
         gain(Scoring.comboBonus(count))
         if (isChain) gain(Scoring.chainBonus(chain))
+        if (count >= 4) combosMade++
         maxCombo = max(maxCombo, count)
         maxChain = max(maxChain, chain)
         if (count >= 4 || isChain) stopFrames = max(stopFrames, stopFor(count, step))
@@ -949,6 +1081,10 @@ class Game private constructor(
             Goal.BREAK -> if (blockCount() > 0 || pendingBlocks > 0) return
             Goal.CHAINS -> if (chainSteps < def.target || chain > 1) return
             Goal.SURVIVE -> if (frames < def.target) return
+            Goal.COLLECT -> if (collected < def.target) return
+            Goal.THAW -> if (frozenCount() > 0) return
+            Goal.COMBOS -> if (combosMade < def.target) return
+            Goal.RUSH -> if (tilesCleared < def.target) return
         }
         phase = Phase.STAGE_CLEAR
         grabbedId = 0
@@ -969,7 +1105,8 @@ class Game private constructor(
 
     /** The opening stack: uneven columns with no two equal tiles touching, so nothing matches by itself. */
     private fun fillStart(startRows: Int) {
-        val heights = IntArray(COLS) { (startRows - 1 + rng.nextInt(3)).coerceIn(1, ROWS - 4) }
+        val lean = outline(stage?.shape ?: Shape.LEVEL)
+        val heights = IntArray(COLS) { (startRows - 1 + rng.nextInt(3) + lean[it]).coerceIn(1, ROWS - 4) }
         for (r in 0 until ROWS) for (c in 0 until COLS) {
             if (r >= heights[c]) continue
             val left = if (c > 0) grid[r][c - 1].kind else 0
@@ -982,7 +1119,7 @@ class Game private constructor(
         val def = stage
         if (def != null) {
             var blocks = if (def.goal == Goal.BREAK) def.target else 0
-            var ice = def.frozen
+            var ice = def.frozen + (if (def.goal == Goal.THAW) def.target else 0)
             var tries = 0
             while ((blocks > 0 || ice > 0) && tries++ < 2000) {
                 val c = rng.nextInt(COLS)
@@ -1001,6 +1138,15 @@ class Game private constructor(
             }
         }
         generateIncoming()
+    }
+
+    /** How much taller or shorter than usual each column of the opening stack is. */
+    private fun outline(shape: Shape): IntArray = when (shape) {
+        Shape.LEVEL -> intArrayOf(0, 0, 0, 0, 0, 0)
+        Shape.VALLEY -> intArrayOf(2, 0, -3, -3, 0, 2)
+        Shape.HILL -> intArrayOf(-3, 0, 2, 2, 0, -3)
+        Shape.STEPS -> if (seed and 1L == 0L) intArrayOf(-3, -2, -1, 0, 1, 2) else intArrayOf(2, 1, 0, -1, -2, -3)
+        Shape.TOWERS -> intArrayOf(-3, 2, -3, 2, -3, 2)
     }
 
     /** The next row: no tile equal to its left neighbour or to the tile that will sit right above it. */
@@ -1043,10 +1189,11 @@ class Game private constructor(
             out += t.comboIndex; out += t.comboSize; out += t.chainIndex; out += t.swapDir
             out += (if (t.power) 1 else 0); out += (if (t.frozen) 1 else 0)
         }
+        out += collected; out += combosMade
         return out.joinToString(",")
     }
 
-    private fun load(v: Iterator<String>) {
+    private fun load(v: Iterator<String>, version: Int) {
         fun int() = v.next().toInt()
         rng.state = v.next().toLong()
         nextId = int()
@@ -1061,6 +1208,9 @@ class Game private constructor(
             t.id = int(); t.kind = int(); t.state = TileState.entries[int()]; t.timer = int(); t.chaining = int() == 1
             t.comboIndex = int(); t.comboSize = int(); t.chainIndex = int(); t.swapDir = int()
             t.power = int() == 1; t.frozen = int() == 1
+        }
+        if (version >= 3) {
+            collected = int(); combosMade = int()
         }
         grabbedId = 0
         raiseHeld = false

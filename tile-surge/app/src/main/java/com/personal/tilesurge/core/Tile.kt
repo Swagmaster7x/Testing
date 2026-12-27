@@ -43,6 +43,9 @@ class Tile {
 
     /** Frozen in place: it cannot be slid until a match beside it (or including it) sets it free. */
     var frozen = false
+
+    /** Frames this tile stays hidden under a splash of ink (boss fights); 0 = in plain sight. */
+    var ink = 0
     var state = TileState.NORMAL
 
     /** Frames left in the current state, for the states that end on their own. */
@@ -91,6 +94,7 @@ class Tile {
         swapDir = 0
         power = false
         frozen = false
+        ink = 0
     }
 
     companion object {

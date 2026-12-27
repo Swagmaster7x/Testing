@@ -51,6 +51,9 @@ object Palette {
         return (a shl 24) or (color and 0x00FFFFFF)
     }
 
+    /** Like [mix], but [a] keeps its own transparency. */
+    fun mixKeepAlpha(a: Int, b: Int, t: Float): Int = (mix(a, b, t) and 0x00FFFFFF) or (a and 0xFF000000.toInt())
+
     /** A colour between [a] and [b]; [t] 0 gives [a], 1 gives [b]. */
     fun mix(a: Int, b: Int, t: Float): Int {
         val u = t.coerceIn(0f, 1f)

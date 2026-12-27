@@ -92,7 +92,7 @@ class StageSelectScene(app: App, private val puzzles: Boolean = false) : Scene(a
                 Goal.LINE -> continue
                 Goal.BREAK -> "BLOCK"
                 Goal.CHAINS -> "CHAIN"
-                Goal.SURVIVE -> "HOLD"
+                else -> "HOLD"
             }
             val ink = if (b.style == ButtonStyle.PRIMARY) Palette.TEXT_DARK else Palette.TEAL
             ui.text(c, word, b.rect.centerX(), b.rect.top + 8.5f * u, 7.5f * u, ink, face = ui.semi)

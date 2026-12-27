@@ -17,6 +17,8 @@ class Bot(
     private val chains: Boolean = false,
     /** Out of a hundred turns to think, how many it lets go by without doing anything. */
     private val slip: Int = 0,
+    /** Prefers clears that touch a blocker or a frozen tile, for the stages that are about those. */
+    private val aim: Boolean = false,
 ) {
     private val rng = Rng(game.seed xor 0x5DEECE66DL)
 
@@ -108,6 +110,7 @@ class Bot(
             base[r][c] = when {
                 t.kind == 0 && t.state == TileState.NORMAL -> 0
                 t.isBlock || t.frozen -> -1 // cannot be slid, and never matches or (frozen) is left for others to free
+                t.ink > 0 -> -1 // hidden: it cannot tell what this is
                 t.isResting -> t.kind
                 t.state == TileState.HOVERING -> HANGING
                 else -> -1 // busy: sliding, falling or popping
@@ -131,7 +134,7 @@ class Bot(
                     val matched = matchesAfterSettling()
                     if (matched > 0) {
                         // one that plans ahead plays the clear out and counts what falls into place after it
-                        val value = matched * 100 - step + (if (chains) followOn() else 0)
+                        val value = matched * 100 - step + (if (chains) followOn() else 0) + (if (aim) touched * 150 else 0)
                         if (best == null || value > best.value) best = Move(r, c, cc, value)
                     }
                     // Over a gap the tile drops: it cannot be carried any further.
@@ -140,6 +143,15 @@ class Bot(
             }
         }
         return best ?: levelling()
+    }
+
+    /** How many blockers and frozen tiles lie against the matches last counted. */
+    private var touched = 0
+
+    private fun stuck(r: Int, c: Int): Int {
+        if (r !in 0 until Game.ROWS || c !in 0 until Game.COLS) return 0
+        val t = game.grid[r][c]
+        return if (t.isBlock || t.frozen) 1 else 0
     }
 
     /** Lets everything in [k] fall, then counts the tiles that would be in a line of three or more. */
@@ -159,12 +171,16 @@ class Bot(
             }
         }
         var count = 0
+        touched = 0
         for (r in 0 until Game.ROWS) for (c in 0 until Game.COLS) {
             val v = e[r][c]
             if (v <= 0) continue
             val inRow = run(r, c, 0, 1, v) + run(r, c, 0, -1, v) + 1 >= 3
             val inCol = run(r, c, 1, 0, v) + run(r, c, -1, 0, v) + 1 >= 3
-            if (inRow || inCol) count++
+            if (inRow || inCol) {
+                count++
+                if (aim) touched += stuck(r + 1, c) + stuck(r - 1, c) + stuck(r, c + 1) + stuck(r, c - 1)
+            }
         }
         return count
     }
