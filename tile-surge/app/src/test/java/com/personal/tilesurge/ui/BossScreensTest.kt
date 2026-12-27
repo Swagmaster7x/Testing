@@ -138,6 +138,11 @@ class BossScreensTest {
         Shots.save(v, "boss-prize")
         Shots.tap(v, s.againButton)
         assertNull(s.prize)
+        v.app.applyLooks()
+        v.show(PlayScene(v.app, Setup.Stage(52), 12L))
+        v.step(Game.COUNTDOWN_FRAMES + 60)
+        Shots.save(v, "azulejo-stage")
+        TileArt.theme = 0
     }
 
     @Test
@@ -223,7 +228,7 @@ class BossScreensTest {
     @Test
     fun `every attack shows in the well and every boss can be drawn fighting`() {
         for (world in 1..12) {
-            val (v, s) = play(Setup.Boss(world), seed = 9L + world)
+            val (v, s) = play(Setup.Boss(world), seed = 9L + world) { it.prefs.hintSeen = true }
             v.step(Game.COUNTDOWN_FRAMES + 1)
             val fight = s.fight!!
             val seen = HashSet<String>()
@@ -234,7 +239,7 @@ class BossScreensTest {
                 val name = fight.next.name
                 var wait = 0
                 while (fight.next.name == name && wait++ < fight.chargeNeeded + 5 && s.game.phase == Phase.PLAYING) {
-                    if (s.game.stackHeight() > 8) s.board("123451", "234512", "345123", "451234")
+                    if (s.game.stackHeight() > 7) s.board("123451", "234512", "345123", "451234")
                     v.step(1)
                     if (fight.def.attacks.toSet().size == 1) if (fight.charge == 0) break
                 }

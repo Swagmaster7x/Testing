@@ -186,7 +186,7 @@ class GameView(context: Context, firstScene: ((App) -> Scene)? = null) : View(co
 
     override fun onDraw(canvas: Canvas) {
         scene.draw(canvas)
-        if (veil > 0) canvas.drawColor(Palette.withAlpha(0xFF0C0A20.toInt(), 0.9f * veil / VEIL))
+        if (veil > 0) canvas.drawColor(Palette.withAlpha(0xFF0C0A20.toInt(), 0.5f * veil / VEIL))
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -201,7 +201,7 @@ class GameView(context: Context, firstScene: ((App) -> Scene)? = null) : View(co
     private companion object {
         const val TICK_NANOS = 1_000_000_000L / 60
         const val MAX_STEPS = 5
-        const val VEIL = 9
+        const val VEIL = 8
         const val MAX_CATCH_UP = 100_000_000L
     }
 }

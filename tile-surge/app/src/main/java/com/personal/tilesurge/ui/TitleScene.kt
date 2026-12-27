@@ -146,6 +146,9 @@ class TitleScene(app: App) : Scene(app) {
         val mid = (l + r) / 2f
         val gap = 8f * u
 
+        // PLAY is the likeliest thing to be pressed, so what it leads to is painted before it is
+        if (app.prefs.worldScenery) ui.scenery.warm(world, width, height)
+
         // the switches, small, in the top corner
         val s = 40f * u
         val top = safe.top + 10f * u

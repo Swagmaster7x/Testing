@@ -51,7 +51,7 @@ class HowToScene(app: App) : Scene(app) {
         ),
         Page(
             "CLEAR THE LINE",
-            "Most stages bring a line up from below. Clear every tile above it and the stage is won.\n" +
+            "Many stages bring a line up from below. Clear every tile above it and the stage is won.\n" +
                 "The quicker you are, the more stars you get.",
             Demos.line(),
         ),
@@ -212,7 +212,7 @@ class HowToScene(app: App) : Scene(app) {
     }
 
     private fun drawBoss(c: Canvas) {
-        val y = textTop - 34f * u
+        val y = textTop - 48f * u
         val room = y - board.top
         val turn = clock / 200 % 12 + 1
         val t = clock % 200 / 200f

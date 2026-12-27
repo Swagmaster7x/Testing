@@ -96,11 +96,11 @@ class MissionsScene(app: App) : Scene(app) {
             Format.number(app.prefs.stat("games")), Format.number(app.prefs.stat("tiles")), app.prefs.bossesBeaten.toString(),
             "×" + maxOf(1, app.prefs.stat("best_chain")), app.prefs.stat("best_combo").toString(),
         )
-        val w = (r - l) / labels.size
+        val w = (r - l - 12f * u) / labels.size
         for (i in labels.indices) {
-            val x = l + w * (i + 0.5f)
+            val x = l + 6f * u + w * (i + 0.5f)
             ui.text(c, values[i], x, statsY + 28f * u, ui.fitSize(values[i], 18f * u, w - 6f * u), Palette.TEXT)
-            ui.text(c, labels[i], x, statsY + 48f * u, ui.fitSize(labels[i], 9f * u, w - 4f * u, ui.semi), Palette.TEXT_DIM, face = ui.semi)
+            ui.text(c, labels[i], x, statsY + 48f * u, ui.fitSize(labels[i], 9f * u, w - 8f * u, ui.semi), Palette.TEXT_DIM, face = ui.semi)
         }
         // badges: things done once and kept
         val badgesY = statsY + 84f * u

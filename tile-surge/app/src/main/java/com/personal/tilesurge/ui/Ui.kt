@@ -648,7 +648,8 @@ class Button(var label: String, var style: ButtonStyle = ButtonStyle.PLAIN, val 
                 Palette.withAlpha(Palette.OUTLINE, alpha), 1.2f * u)
         }
         val cx = rect.centerX()
-        val cy = rect.top + down + (h - lip) / 2f
+        // the words move up a little to make room for a bar
+        val cy = rect.top + down + (h - lip) / 2f - (if (progress >= 0f) 5f * u else 0f)
         val inkA = Palette.withAlpha(ink, alpha)
         val ic = icon
         if (ic != null && label.isEmpty()) {
