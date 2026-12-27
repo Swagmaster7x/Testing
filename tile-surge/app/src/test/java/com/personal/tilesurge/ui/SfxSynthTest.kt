@@ -57,4 +57,25 @@ class SfxSynthTest {
             assertEquals(pcm[pcm.size / 2], b.getShort(44 + (pcm.size / 2) * 2))
         }
     }
+
+    /** Both tunes go round and round, so the end has to meet the beginning. */
+    @Test
+    fun `the tunes are different, not clipped, and loop without a click`() {
+        val both = Tune.entries.map { MusicSynth.pcm(it) }
+        assertTrue(!both[0].contentEquals(both[1]))
+        for ((i, pcm) in both.withIndex()) {
+            val t = Tune.entries[i]
+            assertEquals("$t", MusicSynth.seconds(t), pcm.size.toDouble() / MusicSynth.RATE, 0.1)
+            val peak = pcm.maxOf { abs(it.toInt()) }
+            assertTrue("$t peaks at $peak", peak in 6000..32000)
+            val seam = abs(pcm.first() - pcm.last())
+            assertTrue("$t jumps by $seam where it goes round", seam < 1500)
+            // no second of it is silent
+            val second = MusicSynth.RATE
+            for (k in 0 until pcm.size / second) {
+                val loudest = (k * second until (k + 1) * second).maxOf { abs(pcm[it].toInt()) }
+                assertTrue("$t is silent at $k s", loudest > 500)
+            }
+        }
+    }
 }

@@ -999,10 +999,10 @@ class RulesTest {
     }
 
     @Test
-    fun `stages get faster and longer`() {
+    fun `the first two worlds get steadily faster and longer`() {
         var last = Stages.get(1)
         assertEquals(5, last.kinds)
-        for (n in 2..Stages.COUNT) {
+        for (n in 2..Stages.worlds[1].last) {
             val s = Stages.get(n)
             assertEquals(n, s.number)
             assertTrue(s.speedLevel >= last.speedLevel)

@@ -35,7 +35,7 @@ class App(val context: Context, val view: GameView) {
 /** One screen of the game. The view calls [tick] 60 times a second and [draw] whenever it repaints. */
 abstract class Scene(val app: App) {
     protected val ui: Ui get() = app.ui
-    protected val buttons = ArrayList<Button>()
+    internal val buttons = ArrayList<Button>()
 
     /** The whole view, in pixels. */
     var width = 0f

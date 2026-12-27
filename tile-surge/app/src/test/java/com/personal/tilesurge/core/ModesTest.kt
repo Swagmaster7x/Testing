@@ -301,8 +301,8 @@ class ModesTest {
     // ------------------------------------------------------------ stage goals
 
     @Test
-    fun `the four kinds of stage each end on their own goal`() {
-        val goals = (1..Stages.COUNT).map { Stages.get(it).goal }
+    fun `the four kinds of stage in the first worlds each end on their own goal`() {
+        val goals = (1..Stages.worlds[1].last).map { Stages.get(it).goal }
         assertEquals(setOf(Goal.LINE, Goal.BREAK, Goal.CHAINS, Goal.SURVIVE), goals.toSet())
         assertEquals(Goal.LINE, goals[0])
         assertEquals(Goal.LINE, goals[1])

@@ -124,13 +124,19 @@ class DeeperTest {
         Shots.save(v, "82-shop-too-dear")
 
         p.addCoins(500)
+        // the first tap asks, the second pays
+        Shots.tap(v, shop.themeButtons[1])
+        assertEquals(500, p.coins)
         Shots.tap(v, shop.themeButtons[1])
         assertEquals(1, p.tileTheme)
         assertEquals(1, TileArt.theme)
         assertEquals(500 - Missions.THEME_PRICES[1], p.coins)
+        Shots.tap(v, shop.backdropsTab)
+        Shots.tap(v, shop.backdropButtons[2])
         Shots.tap(v, shop.backdropButtons[2])
         assertEquals(2, Palette.backdrop)
         val left = p.coins
+        Shots.tap(v, shop.tilesTab)
         // what is owned costs nothing to switch between
         Shots.tap(v, shop.themeButtons[0])
         Shots.tap(v, shop.themeButtons[1])
@@ -595,23 +601,24 @@ class DeeperTest {
     }
 
     @Test
-    fun `the title has room for everything, and forty stages fit their screen`() {
+    fun `the title has room for everything, and the stages fit their screen`() {
         val v = view { TitleScene(it) }
         v.app.prefs.saveGame(Setup.Infinite(Difficulty.EASY, 1).encode()!!, Game.infinite(Difficulty.EASY, 1, 1L).save())
         v.show(TitleScene(v.app))
         val t = v.scene as TitleScene
         v.step(10)
         Shots.save(v, "98-title-full")
-        val all = listOf(t.continueButton, t.stageButton, t.puzzleButton, t.infiniteButton, t.timedButton, t.versusButton,
+        val all = listOf(t.playButton, t.continueButton, t.stageButton, t.puzzleButton, t.infiniteButton, t.timedButton, t.versusButton,
             t.dailyButton, t.missionsButton, t.shopButton, t.howButton)
         assertTrue(all.all { it.visible && it.rect.height() >= 40f * 2 })
-        assertTrue(t.howButton.rect.bottom < t.soundButton.rect.top)
+        assertTrue(t.soundButton.rect.bottom < t.continueButton.rect.top)
+        assertTrue(t.howButton.rect.bottom <= v.height)
         for (n in 1..12) v.app.prefs.recordStage(n, 3000)
         v.show(StageSelectScene(v.app))
         val list = v.scene as StageSelectScene
         assertEquals(Stages.COUNT, list.stageButtons.size)
         assertTrue(list.stageButtons.last().rect.bottom <= v.height)
         assertTrue(list.stageButtons.all { it.rect.height() >= 44f * 2 })
-        Shots.save(v, "99-forty-stages")
+        Shots.save(v, "99-stages")
     }
 }

@@ -18,6 +18,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 /** The game played through its real view with simulated fingers: sliding tiles, holding raise, and the panels. */
 @RunWith(RobolectricTestRunner::class)
@@ -109,10 +111,11 @@ class TouchPlayTest {
         val (v, scene) = still("12345.")
         val f = Fingers(v)
         f.down(0, scene.x(2), scene.y(0))
-        // nearly to the edge of the cell, both ways, and up and down as well
-        f.move(0, scene.x(2) + scene.board.cell * 0.45f, scene.y(0) - scene.board.cell * 2)
+        // a third of a cell, both ways, and up and down as well: far more than a finger shakes
+        f.move(0, scene.x(2) + scene.board.cell * 0.34f, scene.y(0) - scene.board.cell * 2)
         v.step(6)
-        f.move(0, scene.x(2) - scene.board.cell * 0.45f, scene.y(0) + scene.board.cell * 2)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(400))
+        f.move(0, scene.x(2) - scene.board.cell * 0.34f, scene.y(0) + scene.board.cell * 2)
         v.step(6)
         f.up(0)
         v.step(6)
@@ -127,10 +130,10 @@ class TouchPlayTest {
             val f = Fingers(v)
             val start = scene.x(2) + cell * grip
             f.down(0, start, scene.y(0))
-            f.move(0, start + cell * 0.5f, scene.y(0))
+            f.move(0, start + cell * 0.36f, scene.y(0))
             v.step(8)
-            assertEquals("half a cell is not enough (grip $grip)", "12345.", scene.bottomRow())
-            f.move(0, start + cell * 0.62f, scene.y(0))
+            assertEquals("a third of a cell is not enough (grip $grip)", "12345.", scene.bottomRow())
+            f.move(0, start + cell * 0.44f, scene.y(0))
             v.step(8)
             assertEquals("a little more is (grip $grip)", "12435.", scene.bottomRow())
             // and the same the other way, back past where it started
@@ -724,21 +727,143 @@ class TouchPlayTest {
     }
 
     @Test
-    fun `the last stage has no next stage`() {
-        // the last stage asks for chains: each of these boards clears three and drops a tile into a second match
+    fun `the last stage leads to the last boss, and after that there is nothing next`() {
         val (v, scene) = play(Setup.Stage(Stages.COUNT), 3L)
-        v.step(Game.COUNTDOWN_FRAMES)
-        scene.game.autoRise = false
-        var n = 0
-        while (scene.game.phase == Phase.PLAYING) {
-            scene.game.setBoard("2.....", "1.....", "1.....", "1.....", "2.....", "2.....")
-            v.step(240)
-            assertTrue(++n <= Stages.get(Stages.COUNT).target)
-        }
+        v.step(Game.COUNTDOWN_FRAMES + 1)
+        scene.game.win()
         v.step(150)
-        assertEquals(Phase.STAGE_CLEAR, scene.game.phase)
         assertTrue(scene.showsResult)
-        assertFalse(scene.nextButton.visible)
         assertEquals(Stages.COUNT, v.app.prefs.stagesCleared)
+        assertEquals("FACE THE BOSS", scene.nextButton.label)
+        Shots.tap(v, scene.nextButton)
+        val last = v.scene as PlayScene
+        assertEquals(Stages.worlds.size, (last.setup as Setup.Boss).world)
+        v.step(Game.COUNTDOWN_FRAMES + 1)
+        last.game.win()
+        v.step(150)
+        assertTrue(last.showsResult)
+        assertFalse("there is no world after the last", last.nextButton.visible)
+        Shots.save(v, "25-last-boss")
+        v.show(PlayScene(v.app, Setup.Stage(Stages.COUNT), 3L))
+        val again = v.scene as PlayScene
+        v.step(Game.COUNTDOWN_FRAMES + 1)
+        again.game.win()
+        v.step(150)
+        assertFalse(again.nextButton.visible)
+    }
+
+    @Test
+    fun `a short quick swipe swaps, a slow one of the same length does not`() {
+        for ((millis, expected) in listOf(90L to "13245.", 400L to "12345.")) {
+            val (v, scene) = still("12345.")
+            val f = Fingers(v)
+            f.down(0, scene.x(1), scene.y(0))
+            f.move(0, scene.x(1) + scene.board.cell * 0.25f, scene.y(0))
+            ShadowSystemClock.advanceBy(Duration.ofMillis(millis))
+            f.up(0)
+            v.step(Game.SWAP_FRAMES + 3)
+            assertEquals("$millis ms", expected, scene.bottomRow())
+            assertEquals(0, scene.game.grabbedId)
+        }
+        // a tap that stays where it is does nothing, and nor does a swipe that is mostly up or down
+        for ((dx, dy) in listOf(0.05f to 0f, 0.2f to 0.9f)) {
+            val (v, scene) = still("12345.")
+            val f = Fingers(v)
+            f.down(0, scene.x(1), scene.y(0))
+            f.move(0, scene.x(1) + scene.board.cell * dx, scene.y(0) - scene.board.cell * dy)
+            f.up(0)
+            v.step(Game.SWAP_FRAMES + 3)
+            assertEquals("12345.", scene.bottomRow())
+        }
+    }
+
+    @Test
+    fun `a flick at the wall or into a frozen tile goes nowhere`() {
+        val (v, scene) = still("12345.")
+        scene.game.grid[0][1].frozen = true
+        val f = Fingers(v)
+        for (dx in floatArrayOf(-0.3f, 0.3f)) {
+            f.down(0, scene.x(0), scene.y(0))
+            f.move(0, scene.x(0) + scene.board.cell * dx, scene.y(0))
+            f.up(0)
+            // it waits half a second for the way to clear, then lets go
+            v.step(40)
+            assertEquals("12345.", scene.bottomRow())
+            assertEquals(0, scene.game.grabbedId)
+        }
+    }
+
+    @Test
+    fun `a tile touched in mid-air is in the hand when it lands`() {
+        val (v, scene) = still(
+            "4.....",
+            "3.....",
+            "2.....",
+            "1.....",
+            "5.....",
+        )
+        // take the 1 out from under the others: they fall one row
+        assertTrue(scene.game.trySwap(1, 0))
+        var n = 0
+        while (scene.game.grid[1][0].state != TileState.FALLING && scene.game.grid[2][0].state != TileState.FALLING && n++ < 60) v.step(1)
+        val at = (1 until Game.ROWS).first { scene.game.grid[it][0].state == TileState.FALLING }
+        val id = scene.game.grid[at][0].id
+        val f = Fingers(v)
+        f.down(0, scene.x(0), scene.y(at))
+        assertEquals("nothing to hold yet", 0, scene.game.grabbedId)
+        n = 0
+        while (scene.game.grabbedId == 0 && n++ < 60) v.step(1)
+        assertEquals("the one that was touched", id, scene.game.grabbedId)
+        // and it goes where the finger goes
+        f.move(0, scene.x(2), scene.y(at))
+        v.step(20)
+        assertEquals(2, scene.game.locate(id) % Game.COLS)
+        f.up(0)
+    }
+
+    @Test
+    fun `a finger resting on a boundary does not make the tile flutter`() {
+        val (v, scene) = still("12345.")
+        val cell = scene.board.cell
+        val f = Fingers(v)
+        f.down(0, scene.x(1), scene.y(0))
+        f.move(0, scene.x(1) + cell * 0.5f, scene.y(0))
+        v.step(10)
+        assertEquals("13245.", scene.bottomRow())
+        // back and forth over the middle, as a finger held there does
+        for (i in 0 until 40) {
+            f.move(0, scene.x(1) + cell * (0.5f + 0.06f * (if (i % 2 == 0) 1 else -1)), scene.y(0))
+            v.step(3)
+            assertEquals("13245.", scene.bottomRow())
+        }
+        // but a real move back is followed
+        f.move(0, scene.x(1), scene.y(0))
+        v.step(10)
+        assertEquals("12345.", scene.bottomRow())
+        f.up(0)
+    }
+
+    @Test
+    fun `the held tile is drawn under the finger and settles when let go`() {
+        val (v, scene) = still("12345.")
+        val cell = scene.board.cell
+        val f = Fingers(v)
+        f.down(0, scene.x(2), scene.y(0))
+        v.step(2)
+        f.move(0, scene.x(2) + cell * 0.3f, scene.y(0))
+        v.step(3)
+        assertEquals("not far enough to swap", "12345.", scene.bottomRow())
+        assertEquals("but it moves with the finger at once", 0.3f * cell, scene.board.carriedX, cell * 0.06f)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        f.up(0)
+        v.step(20)
+        assertEquals(0f, scene.board.carriedX, 0.5f)
+        assertEquals("12345.", scene.bottomRow())
+        // against the wall it only gives a little
+        f.down(0, scene.x(0), scene.y(0))
+        f.move(0, scene.x(0) - cell, scene.y(0))
+        v.step(3)
+        assertTrue(scene.board.carriedX in -cell * 0.25f..0f)
+        f.up(0)
     }
 }

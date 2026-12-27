@@ -249,8 +249,10 @@ class HowToScene(app: App) : Scene(app) {
         c.drawCircle(x, y, 13f * u, ui.line)
     }
 
-    private companion object {
-        val GOALS = listOf(
+    internal companion object {
+        const val PAGES = 10
+
+        private val GOALS = listOf(
             Goal.LINE to "Clear everything above the line",
             Goal.BREAK to "Break every blocker",
             Goal.CHAINS to "Make a number of chains",

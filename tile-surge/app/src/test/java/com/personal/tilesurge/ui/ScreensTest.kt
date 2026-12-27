@@ -84,11 +84,12 @@ class ScreensTest {
     fun howTo() {
         val v = Shots.view(w, h) { HowToScene(it) }
         val scene = v.scene as HowToScene
-        val frames = intArrayOf(60, 100, 160, 85, 110, 100, 150)
-        for (page in 0 until 7) {
+        val frames = intArrayOf(60, 100, 160, 85, 110, 100, 150, 20, 120, 100)
+        assertTrue(frames.size == HowToScene.PAGES)
+        for (page in frames.indices) {
             v.step(frames[page])
             Shots.save(v, "05-how-to-${page + 1}")
-            if (page < 6) Shots.tap(v, scene.nextButton)
+            if (page < frames.size - 1) Shots.tap(v, scene.nextButton)
         }
     }
 

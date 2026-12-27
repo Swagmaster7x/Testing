@@ -186,7 +186,7 @@ class NavigationTest {
         v.show(HowToScene(v.app))
         val s = v.scene as HowToScene
         assertFalse(s.prevButton.enabled)
-        repeat(6) {
+        repeat(HowToScene.PAGES - 1) {
             v.step(400) // let each little demo play right through at least once
             Shots.tap(v, s.nextButton)
             assertTrue(v.scene is HowToScene)
@@ -194,14 +194,14 @@ class NavigationTest {
         assertEquals("GOT IT", s.nextButton.label)
         Shots.tap(v, s.prevButton)
         assertEquals("NEXT", s.nextButton.label)
-        repeat(5) { assertTrue(v.back()) }
+        repeat(HowToScene.PAGES - 2) { assertTrue(v.back()) }
         assertTrue(v.scene is HowToScene)
         assertTrue(v.back())
         assertTrue(v.scene is TitleScene)
 
         v.show(HowToScene(v.app))
         val again = v.scene as HowToScene
-        repeat(7) { Shots.tap(v, again.nextButton) }
+        repeat(HowToScene.PAGES) { Shots.tap(v, again.nextButton) }
         assertTrue(v.scene is TitleScene)
     }
 }
