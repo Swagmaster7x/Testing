@@ -68,8 +68,14 @@ object Missions {
     }
 
     /** What the shop charges. The first of each is free. */
-    val THEME_PRICES = intArrayOf(0, 150, 300, 300, 450, 600)
-    val BACKDROP_PRICES = intArrayOf(0, 100, 100, 100, 200, 200)
+    val THEME_PRICES = intArrayOf(0, 150, 300, 300, 450, 600, 900, 900, 500, 500, 400)
+    val BACKDROP_PRICES = intArrayOf(0, 100, 100, 100, 200, 200, 300, 300, 300)
+
+    /** The world whose boss hands over a tile set when it is beaten for the first time; 0 = coins only. */
+    val THEME_BOSS = intArrayOf(0, 0, 0, 0, 0, 0, 3, 6, 0, 0, 0)
+
+    /** What a boss pays the first time it is beaten, and every time after. */
+    fun bossCoins(world: Int, first: Boolean): Int = if (first) 80 + 20 * world else 20
     const val COINS_PER_STAR = 5
     const val COINS_PER_PUZZLE = 10
 

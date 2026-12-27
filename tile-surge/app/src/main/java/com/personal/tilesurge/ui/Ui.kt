@@ -2,18 +2,20 @@ package com.personal.tilesurge.ui
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import com.personal.tilesurge.R
+import com.personal.tilesurge.core.Attack
+import com.personal.tilesurge.core.Goal
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** The game's colours. */
 object Palette {
     /** The backdrops the shop sells: top and bottom colour of each. */
-    val BACKDROP_NAMES = arrayOf("Indigo", "Ocean", "Forest", "Ember", "Midnight", "Plum")
+    val BACKDROP_NAMES = arrayOf("Indigo", "Ocean", "Forest", "Ember", "Midnight", "Plum", "Tiled wall", "Aurora", "Starlight")
     private val BACKDROPS = arrayOf(
         intArrayOf(0xFF1D1846.toInt(), 0xFF0C0A20.toInt()),
         intArrayOf(0xFF0F3552.toInt(), 0xFF06131F.toInt()),
@@ -24,10 +26,18 @@ object Palette {
     )
     var backdrop = 0
         set(v) {
-            field = v.coerceIn(0, BACKDROPS.size - 1)
+            field = v.coerceIn(0, BACKDROP_NAMES.size - 1)
         }
-    val BG_TOP: Int get() = BACKDROPS[backdrop][0]
-    val BG_BOTTOM: Int get() = BACKDROPS[backdrop][1]
+
+    /** The number [Scenery] knows a backdrop by. */
+    fun sceneOf(backdrop: Int): Int = when (backdrop) {
+        6 -> Scenery.PATIO
+        7 -> Scenery.AURORA
+        8 -> Scenery.STARLIGHT
+        else -> -backdrop
+    }
+    fun backdropTop(i: Int): Int = BACKDROPS[i][0]
+    fun backdropBottom(i: Int): Int = BACKDROPS[i][1]
     const val WELL = 0xE608071A.toInt()
     const val WELL_LINE = 0x10FFFFFF
     const val PANEL = 0xFF272158.toInt()
@@ -84,10 +94,6 @@ class Ui(context: Context) {
     val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     val rect = RectF()
     val path = Path()
-
-    private var bgShader: Shader? = null
-    private var bgHeight = 0f
-    private var bgBackdrop = -1
 
     private fun font(context: Context, id: Int): Typeface = try {
         context.resources.getFont(id)
@@ -211,33 +217,23 @@ class Ui(context: Context) {
         roundRectLine(c, l, t, r, b, radius, Palette.OUTLINE, 1.2f * unit)
     }
 
-    /** The backdrop behind every screen. */
-    fun background(c: Canvas, w: Float, h: Float) {
-        if (bgShader == null || bgHeight != h || bgBackdrop != Palette.backdrop) {
-            bgBackdrop = Palette.backdrop
-            bgShader = LinearGradient(0f, 0f, 0f, h, Palette.BG_TOP, Palette.BG_BOTTOM, Shader.TileMode.CLAMP)
-            bgHeight = h
-        }
-        // The paint's own alpha applies to a shader too, so make it solid first:
-        // whatever was drawn last may have left it half see-through.
-        fill.color = 0xFF000000.toInt()
-        fill.shader = bgShader
-        c.drawRect(0f, 0f, w, h, fill)
-        fill.shader = null
-        // Large, faint tiles drifting in the corners, so the backdrop is not a flat wash.
-        val s = w * 0.42f
-        ghostTile(c, -s * 0.35f, h * 0.10f, s, -12f)
-        ghostTile(c, w - s * 0.55f, h * 0.30f, s * 0.8f, 16f)
-        ghostTile(c, w * 0.08f, h * 0.68f, s * 0.7f, 10f)
-        ghostTile(c, w - s * 0.5f, h * 0.86f, s * 0.9f, -8f)
-    }
+    val scenery = Scenery()
+    val mascot = Mascot()
+    val bosses = BossArt()
 
-    private fun ghostTile(c: Canvas, x: Float, y: Float, size: Float, degrees: Float) {
-        c.save()
-        c.rotate(degrees, x + size / 2f, y + size / 2f)
-        roundRect(c, x, y, x + size, y + size, size * 0.22f, 0x08FFFFFF)
-        roundRectLine(c, x, y, x + size, y + size, size * 0.22f, 0x0CFFFFFF, 1.5f * unit)
-        c.restore()
+    /** Frames since the app opened: what makes the snow fall and the mascot breathe on every screen. */
+    var clock = 0
+
+    /** How far the frame being drawn is past the last tick, 0..1. Always 0 on a 60 Hz screen. */
+    var ahead = 0f
+
+    /**
+     * The backdrop behind every screen: the player's own, or the scenery of [world] if one is given.
+     */
+    fun background(c: Canvas, w: Float, h: Float, world: Int = 0) {
+        val scene = if (world > 0) world else Palette.sceneOf(Palette.backdrop)
+        scenery.draw(c, scene, w, h)
+        scenery.drawDrift(c, scene, w, h, clock, unit)
     }
 
     // ------------------------------------------------------------ icons
@@ -353,11 +349,225 @@ class Ui(context: Context) {
                 path.lineTo(cx + s * 0.60f, cy - s * 0.40f)
                 c.drawPath(path, line)
             }
+            Icon.MAP -> {
+                // a flag on a hill
+                line.strokeWidth = size * 0.11f
+                c.drawLine(cx - s * 0.30f, cy - s * 0.74f, cx - s * 0.30f, cy + s * 0.40f, line)
+                path.moveTo(cx - s * 0.30f, cy - s * 0.78f)
+                path.lineTo(cx + s * 0.62f, cy - s * 0.42f)
+                path.lineTo(cx - s * 0.30f, cy - s * 0.06f)
+                path.close()
+                c.drawPath(path, fill)
+                rect.set(cx - s * 0.86f, cy + s * 0.30f, cx + s * 0.86f, cy + s * 1.20f)
+                c.drawArc(rect, 180f, 180f, true, fill)
+            }
+            Icon.INFINITY -> {
+                line.strokeWidth = size * 0.13f
+                for (i in 0..32) {
+                    val a = i / 32f * 6.2832f
+                    val d = 1f + sin(a) * sin(a)
+                    val x = cx + s * 0.86f * cos(a) / d
+                    val y = cy + s * 1.1f * sin(a) * cos(a) / d
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                c.drawPath(path, line)
+            }
+            Icon.SWORDS -> {
+                line.strokeWidth = size * 0.11f
+                for (k in SIDES) {
+                    c.drawLine(cx - k * s * 0.62f, cy - s * 0.66f, cx + k * s * 0.40f, cy + s * 0.36f, line)
+                    c.drawLine(cx + k * s * 0.12f, cy + s * 0.56f, cx + k * s * 0.60f, cy + s * 0.08f, line)
+                    c.drawLine(cx + k * s * 0.42f, cy + s * 0.38f, cx + k * s * 0.68f, cy + s * 0.68f, line)
+                }
+            }
+            Icon.PUZZLE -> {
+                roundRect(c, cx - s * 0.70f, cy - s * 0.36f, cx + s * 0.36f, cy + s * 0.70f, s * 0.12f, color)
+                c.drawCircle(cx - s * 0.17f, cy - s * 0.48f, s * 0.24f, fill)
+                c.drawCircle(cx + s * 0.50f, cy + s * 0.17f, s * 0.24f, fill)
+            }
+            Icon.TIMER -> {
+                line.strokeWidth = size * 0.11f
+                c.drawCircle(cx, cy + s * 0.12f, s * 0.60f, line)
+                c.drawLine(cx, cy + s * 0.12f, cx + s * 0.24f, cy - s * 0.12f, line)
+                c.drawLine(cx - s * 0.20f, cy - s * 0.80f, cx + s * 0.20f, cy - s * 0.80f, line)
+            }
+            Icon.CALENDAR -> {
+                line.strokeWidth = size * 0.10f
+                rect.set(cx - s * 0.68f, cy - s * 0.52f, cx + s * 0.68f, cy + s * 0.72f)
+                c.drawRoundRect(rect, s * 0.16f, s * 0.16f, line)
+                c.drawLine(cx - s * 0.66f, cy - s * 0.14f, cx + s * 0.66f, cy - s * 0.14f, line)
+                for (k in SIDES) c.drawLine(cx + k * s * 0.34f, cy - s * 0.76f, cx + k * s * 0.34f, cy - s * 0.42f, line)
+                roundRect(c, cx - s * 0.06f, cy + s * 0.12f, cx + s * 0.40f, cy + s * 0.50f, s * 0.08f, color)
+            }
+            Icon.TARGET -> {
+                line.strokeWidth = size * 0.10f
+                c.drawCircle(cx, cy, s * 0.72f, line)
+                c.drawCircle(cx, cy, s * 0.38f, line)
+                c.drawCircle(cx, cy, s * 0.13f, fill)
+            }
+            Icon.BAG -> {
+                roundRect(c, cx - s * 0.64f, cy - s * 0.28f, cx + s * 0.64f, cy + s * 0.76f, s * 0.20f, color)
+                line.strokeWidth = size * 0.10f
+                rect.set(cx - s * 0.32f, cy - s * 0.78f, cx + s * 0.32f, cy + s * 0.10f)
+                c.drawArc(rect, 180f, 180f, false, line)
+            }
+            Icon.HELP -> {
+                line.strokeWidth = size * 0.13f
+                rect.set(cx - s * 0.40f, cy - s * 0.74f, cx + s * 0.40f, cy + s * 0.06f)
+                c.drawArc(rect, 180f, 245f, false, line)
+                c.drawLine(cx, cy + s * 0.04f, cx, cy + s * 0.22f, line)
+                c.drawCircle(cx, cy + s * 0.62f, s * 0.12f, fill)
+            }
+            Icon.COIN -> {
+                c.drawCircle(cx, cy, s * 0.80f, fill)
+                fill.color = Palette.withAlpha(0xFF000000.toInt(), 0.28f)
+                rect.set(cx - s * 0.18f, cy - s * 0.42f, cx + s * 0.18f, cy + s * 0.42f)
+                c.drawRoundRect(rect, s * 0.08f, s * 0.08f, fill)
+            }
+            Icon.HORNS -> {
+                // a small horned head
+                c.drawCircle(cx, cy + s * 0.18f, s * 0.54f, fill)
+                for (k in SIDES) {
+                    path.rewind()
+                    path.moveTo(cx + k * s * 0.20f, cy - s * 0.26f)
+                    path.quadTo(cx + k * s * 0.72f, cy - s * 0.26f, cx + k * s * 0.72f, cy - s * 0.82f)
+                    path.quadTo(cx + k * s * 0.98f, cy - s * 0.18f, cx + k * s * 0.46f, cy + s * 0.10f)
+                    path.close()
+                    c.drawPath(path, fill)
+                }
+                fill.color = Palette.withAlpha(0xFF000000.toInt(), 0.45f)
+                for (k in SIDES) c.drawCircle(cx + k * s * 0.21f, cy + s * 0.12f, s * 0.11f, fill)
+            }
+            Icon.LINE -> {
+                line.strokeWidth = size * 0.12f
+                c.drawLine(cx - s * 0.72f, cy + s * 0.56f, cx + s * 0.72f, cy + s * 0.56f, line)
+                path.moveTo(cx - s * 0.44f, cy - s * 0.02f)
+                path.lineTo(cx, cy - s * 0.52f)
+                path.lineTo(cx + s * 0.44f, cy - s * 0.02f)
+                c.drawPath(path, line)
+            }
+            Icon.BRICK -> {
+                roundRect(c, cx - s * 0.74f, cy - s * 0.52f, cx + s * 0.74f, cy - s * 0.06f, s * 0.10f, color)
+                roundRect(c, cx - s * 0.74f, cy + s * 0.08f, cx - s * 0.08f, cy + s * 0.54f, s * 0.10f, color)
+                roundRect(c, cx + s * 0.08f, cy + s * 0.08f, cx + s * 0.74f, cy + s * 0.54f, s * 0.10f, color)
+            }
+            Icon.LINK -> {
+                line.strokeWidth = size * 0.12f
+                c.save()
+                c.rotate(-40f, cx, cy)
+                rect.set(cx - s * 0.84f, cy - s * 0.27f, cx + s * 0.12f, cy + s * 0.27f)
+                c.drawRoundRect(rect, s * 0.27f, s * 0.27f, line)
+                rect.set(cx - s * 0.12f, cy - s * 0.27f, cx + s * 0.84f, cy + s * 0.27f)
+                c.drawRoundRect(rect, s * 0.27f, s * 0.27f, line)
+                c.restore()
+            }
+            Icon.HOURGLASS -> {
+                line.strokeWidth = size * 0.11f
+                for (k in SIDES) {
+                    c.drawLine(cx - s * 0.52f, cy + k * s * 0.74f, cx + s * 0.52f, cy + k * s * 0.74f, line)
+                    path.moveTo(cx - s * 0.36f, cy + k * s * 0.66f)
+                    path.lineTo(cx + s * 0.36f, cy + k * s * 0.66f)
+                    path.lineTo(cx, cy)
+                    path.close()
+                }
+                c.drawPath(path, fill)
+            }
+            Icon.BASKET -> {
+                path.moveTo(cx - s * 0.76f, cy - s * 0.10f)
+                path.lineTo(cx + s * 0.76f, cy - s * 0.10f)
+                path.lineTo(cx + s * 0.50f, cy + s * 0.70f)
+                path.lineTo(cx - s * 0.50f, cy + s * 0.70f)
+                path.close()
+                c.drawPath(path, fill)
+                line.strokeWidth = size * 0.10f
+                rect.set(cx - s * 0.44f, cy - s * 0.74f, cx + s * 0.44f, cy + s * 0.50f)
+                c.drawArc(rect, 190f, 160f, false, line)
+            }
+            Icon.FLAKE -> {
+                line.strokeWidth = size * 0.10f
+                for (i in 0..2) {
+                    val a = i * 1.0472f + 0.5236f
+                    c.drawLine(cx - cos(a) * s * 0.76f, cy - sin(a) * s * 0.76f, cx + cos(a) * s * 0.76f, cy + sin(a) * s * 0.76f, line)
+                }
+                c.drawCircle(cx, cy, s * 0.20f, fill)
+            }
+            Icon.COMBO -> for (i in 0..3) {
+                val x = cx + (if (i % 2 == 0) -1 else 1) * s * 0.38f
+                val y = cy + (if (i < 2) -1 else 1) * s * 0.38f
+                roundRect(c, x - s * 0.31f, y - s * 0.31f, x + s * 0.31f, y + s * 0.31f, s * 0.12f, color)
+            }
+            Icon.SHUFFLE -> {
+                line.strokeWidth = size * 0.11f
+                for (k in SIDES) {
+                    path.moveTo(cx - s * 0.74f, cy + k * s * 0.40f)
+                    path.cubicTo(cx, cy + k * s * 0.40f, cx - s * 0.10f, cy - k * s * 0.40f, cx + s * 0.62f, cy - k * s * 0.40f)
+                    path.moveTo(cx + s * 0.42f, cy - k * s * 0.40f - s * 0.24f)
+                    path.lineTo(cx + s * 0.70f, cy - k * s * 0.40f)
+                    path.lineTo(cx + s * 0.42f, cy - k * s * 0.40f + s * 0.24f)
+                }
+                c.drawPath(path, line)
+            }
+            Icon.INK -> {
+                c.drawCircle(cx, cy, s * 0.46f, fill)
+                for (i in 0..5) {
+                    val a = i * 1.0472f + 0.3f
+                    val d = if (i % 2 == 0) 0.62f else 0.50f
+                    c.drawCircle(cx + cos(a) * s * d, cy + sin(a) * s * d, s * (if (i % 2 == 0) 0.16f else 0.22f), fill)
+                }
+            }
+            Icon.HURRY -> {
+                for (k in 0..1) {
+                    val x = cx - s * 0.62f + k * s * 0.64f
+                    path.moveTo(x, cy - s * 0.52f)
+                    path.lineTo(x + s * 0.66f, cy)
+                    path.lineTo(x, cy + s * 0.52f)
+                    path.close()
+                }
+                c.drawPath(path, fill)
+            }
+            Icon.SHIELD -> {
+                path.moveTo(cx, cy - s * 0.78f)
+                path.lineTo(cx + s * 0.62f, cy - s * 0.52f)
+                path.cubicTo(cx + s * 0.62f, cy + s * 0.20f, cx + s * 0.34f, cy + s * 0.60f, cx, cy + s * 0.80f)
+                path.cubicTo(cx - s * 0.34f, cy + s * 0.60f, cx - s * 0.62f, cy + s * 0.20f, cx - s * 0.62f, cy - s * 0.52f)
+                path.close()
+                c.drawPath(path, fill)
+            }
         }
     }
 }
 
-enum class Icon { PAUSE, BACK, NEXT, UP, MINUS, PLUS, SOUND_ON, SOUND_OFF, BUZZ_ON, BUZZ_OFF, LOCK, CHECK, STAR, MUSIC_ON, MUSIC_OFF }
+enum class Icon {
+    PAUSE, BACK, NEXT, UP, MINUS, PLUS, SOUND_ON, SOUND_OFF, BUZZ_ON, BUZZ_OFF, LOCK, CHECK, STAR, MUSIC_ON, MUSIC_OFF,
+
+    // ways to play, and places to go
+    MAP, INFINITY, SWORDS, PUZZLE, TIMER, CALENDAR, TARGET, BAG, HELP, COIN, HORNS,
+
+    // what stages ask for and bosses do
+    LINE, BRICK, LINK, HOURGLASS, BASKET, FLAKE, COMBO, SHUFFLE, INK, HURRY, SHIELD,
+}
+
+/** The picture for what a stage asks for. */
+fun Goal.icon(): Icon = when (this) {
+    Goal.LINE -> Icon.LINE
+    Goal.BREAK -> Icon.BRICK
+    Goal.CHAINS -> Icon.LINK
+    Goal.SURVIVE -> Icon.HOURGLASS
+    Goal.COLLECT -> Icon.BASKET
+    Goal.THAW -> Icon.FLAKE
+    Goal.COMBOS -> Icon.COMBO
+    Goal.RUSH -> Icon.TIMER
+}
+
+fun Attack.icon(): Icon = when (this) {
+    Attack.BLOCKS -> Icon.BRICK
+    Attack.FREEZE -> Icon.FLAKE
+    Attack.SHOVE -> Icon.UP
+    Attack.SHUFFLE -> Icon.SHUFFLE
+    Attack.INK -> Icon.INK
+    Attack.HURRY -> Icon.HURRY
+    Attack.SHIELD -> Icon.SHIELD
+}
 
 enum class ButtonStyle {
     /** The main action on a screen: amber. */
@@ -386,6 +596,15 @@ class Button(var label: String, var style: ButtonStyle = ButtonStyle.PLAIN, val 
 
     /** Label size in layout units; 0 picks one from the button's height. */
     var textUnits = 0f
+
+    /** If set, [icon] is drawn in a patch of this colour at the left, and the writing starts beside it. */
+    var chip = 0
+
+    /** Something to notice: a dot in the corner. */
+    var dot = false
+
+    /** A bar along the bottom, 0..1; below 0 there is none. */
+    var progress = -1f
 
     fun set(l: Float, t: Float, r: Float, b: Float) = rect.set(l, t, r, b)
 
@@ -448,6 +667,32 @@ class Button(var label: String, var style: ButtonStyle = ButtonStyle.PLAIN, val 
             return
         }
         val n = note
+        if (dot) {
+            ui.fill.shader = null
+            ui.fill.color = Palette.DANGER
+            c.drawCircle(rect.right - 7f * u, rect.top + down + 7f * u, 5f * u, ui.fill)
+        }
+        if (progress >= 0f) {
+            val l = rect.left + 14f * u
+            val r = rect.right - 14f * u
+            val y = rect.bottom - lip + down - 11f * u
+            ui.roundRect(c, l, y, r, y + 5f * u, 2.5f * u, Palette.withAlpha(ink, 0.22f))
+            if (progress > 0.02f) ui.roundRect(c, l, y, l + (r - l) * progress.coerceAtMost(1f), y + 5f * u, 2.5f * u, Palette.withAlpha(ink, 0.85f))
+        }
+        if (chip != 0 && ic != null) {
+            val k = minOf(h - lip - 14f * u, 40f * u)
+            val l = rect.left + 8f * u
+            ui.roundRect(c, l, cy - k / 2f, l + k, cy + k / 2f, k * 0.30f, Palette.withAlpha(chip, alpha))
+            ui.icon(c, ic, l + k / 2f, cy, k * 0.62f, Palette.withAlpha(0xFFFFFFFF.toInt(), alpha))
+            val tx = l + k + 9f * u
+            val room = rect.right - 8f * u - tx
+            val ty = if (n == null) cy else cy - size * 0.40f
+            ui.text(c, label, tx, ty, ui.fitSize(label, size, room), inkA, Paint.Align.LEFT)
+            if (n != null) {
+                ui.text(c, n, tx, cy + size * 0.58f, ui.fitSize(n, size * 0.70f, room, ui.semi), Palette.withAlpha(ink, alpha * 0.72f), Paint.Align.LEFT, ui.semi)
+            }
+            return
+        }
         if (n == null) {
             ui.text(c, label, cx, cy, fitted, inkA)
         } else {

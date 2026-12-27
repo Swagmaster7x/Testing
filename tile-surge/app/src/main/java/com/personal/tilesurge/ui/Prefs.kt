@@ -4,6 +4,7 @@ import android.content.Context
 import com.personal.tilesurge.core.Difficulty
 import com.personal.tilesurge.core.Speed
 import com.personal.tilesurge.core.Stages
+import com.personal.tilesurge.core.World
 
 /** Everything the game remembers between runs: settings, best scores and stage progress. Kept on the phone only. */
 class Prefs(context: Context) {
@@ -201,7 +202,52 @@ class Prefs(context: Context) {
     /** The highest stage cleared so far; 0 before the first. Stages up to one past this can be played. */
     val stagesCleared: Int get() = sp.getInt("stages_cleared", 0).coerceIn(0, Stages.COUNT)
 
-    fun isUnlocked(stage: Int): Boolean = stage <= stagesCleared + 1
+    /**
+     * A stage opens when the one before it has been cleared; the first of a world also needs the last world's boss
+     * beaten. (Whoever was already into a world when the bosses arrived stays in.)
+     */
+    fun isUnlocked(stage: Int): Boolean {
+        val done = stagesCleared
+        if (stage > done + 1) return false
+        val world = Stages.worldOf(stage)
+        return stage <= done || world.number == 1 || done >= world.first || bossBeaten(world.number - 1)
+    }
+
+    /** Stars earned over the stages of [world], out of three each. */
+    fun starsIn(world: World): Int = (world.first..world.last).sumOf { Stages.get(it).stars(bestStageFrames(it)) }
+
+    // ------------------------------------------------------------ bosses
+
+    fun bossBeaten(world: Int): Boolean = (sp.getInt("bosses_beaten", 0) shr world) and 1 == 1
+    val bossesBeaten: Int get() = Integer.bitCount(sp.getInt("bosses_beaten", 0))
+
+    /** A boss can be fought once every stage of its world has been cleared. */
+    fun isBossOpen(world: Int): Boolean = stagesCleared >= Stages.worlds[world - 1].last
+
+    /** The fastest win over the boss of [world] in frames, or 0. */
+    fun bestBossFrames(world: Int): Int = sp.getInt("boss_time_$world", 0)
+
+    /** Losses to this boss since it was last beaten: it tires a little with each (see BossFight). */
+    fun bossLosses(world: Int): Int = sp.getInt("boss_losses_$world", 0)
+
+    fun recordBossLoss(world: Int) = sp.edit().putInt("boss_losses_$world", bossLosses(world) + 1).apply()
+
+    /** Records a win. True if it is a new best time. The first win also hands over the boss's tile set, if it has one. */
+    fun recordBossWin(world: Int, frames: Int): Boolean {
+        val old = bestBossFrames(world)
+        val better = old == 0 || frames < old
+        val e = sp.edit().putInt("bosses_beaten", sp.getInt("bosses_beaten", 0) or (1 shl world)).putInt("boss_losses_$world", 0)
+        if (better) e.putInt("boss_time_$world", frames)
+        val set = Missions.THEME_BOSS.indexOf(world)
+        if (set >= 0) e.putInt("themes_owned", sp.getInt("themes_owned", 1) or (1 shl set))
+        e.apply()
+        return better
+    }
+
+    /** Whether stages are played in front of their world's scenery, or always in front of the player's own backdrop. */
+    var worldScenery: Boolean
+        get() = sp.getBoolean("world_scenery", true)
+        set(v) = sp.edit().putBoolean("world_scenery", v).apply()
 
     /** The fastest clear of [stage] in frames, or 0 if it has not been cleared. */
     fun bestStageFrames(stage: Int): Int = sp.getInt("stage_time_$stage", 0)

@@ -30,9 +30,8 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            // The game moves sixty times a second, so ask for a 60 Hz screen mode. On a 90 or 144 Hz
-            // screen the moves would otherwise fall unevenly across the frames and look jerky.
-            preferredRefreshRate = 60f
+            // The faster the screen, the sooner it shows what a finger has done.
+            preferredRefreshRate = fastestRefresh()
         }
         applyOrientation(resources.configuration)
         // Draw behind where the system bars would be. (Android 15 and up do this by themselves.)
@@ -51,6 +50,16 @@ class MainActivity : Activity() {
         }
         view.onSceneChanged = { scene -> setOwnsBack(scene !is TitleScene) }
         setOwnsBack(view.scene !is TitleScene)
+    }
+
+    /** The fastest this screen goes at the size it is running at, up to 120 Hz: twice the game's own rate. */
+    @Suppress("DEPRECATION")
+    private fun fastestRefresh(): Float {
+        val d = windowManager.defaultDisplay ?: return 60f
+        val now = d.mode
+        return d.supportedModes
+            .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight && it.refreshRate < 121f }
+            .maxOfOrNull { it.refreshRate } ?: now.refreshRate
     }
 
     /**

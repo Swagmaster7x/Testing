@@ -36,7 +36,26 @@ class BoardRenderer(private val ui: Ui, private val art: TileArt) {
         if (prepare) art.prepare(cell.toInt())
     }
 
-    private fun lift(g: Game): Float = g.riseFraction * cell
+    /**
+     * The tile in the player's hand, or one just put down that is still settling into its cell: its id, and how far
+     * from the middle of its cell it is drawn, in pixels. 0 = none.
+     */
+    var carriedId = 0
+    var carriedX = 0f
+
+    /** Pixels the stack rose in the last tick. A frame drawn between two ticks shows it that much further on. */
+    private var climb = 0f
+    private var height0 = -1f
+
+    /** Call once a tick, after the game has moved. */
+    fun tick(g: Game) {
+        val now = g.rowsRisen + g.riseFraction
+        val d = now - height0
+        climb = if (height0 >= 0f && d > 0f && d < 0.3f) d * cell else 0f
+        height0 = now
+    }
+
+    private fun lift(g: Game): Float = g.riseFraction * cell + climb * ui.ahead
 
     fun cellLeft(col: Int): Float = left + col * cell
 
@@ -87,7 +106,7 @@ class BoardRenderer(private val ui: Ui, private val art: TileArt) {
             for (r in 0 until minOf(rows + 1, Game.ROWS)) {
                 val t = g.grid[r][col]
                 if (t.kind == 0 || t.state == TileState.POPPED) continue
-                if (t.id == g.grabbedId) {
+                if (t.id == g.grabbedId || t.id == carriedId) {
                     heldRow = r
                     heldCol = col
                     continue
@@ -106,7 +125,7 @@ class BoardRenderer(private val ui: Ui, private val art: TileArt) {
         // the tile under the finger goes on top of everything, standing a little proud of the well
         if (heldRow >= 0) {
             val t = g.grid[heldRow][heldCol]
-            drawTile(c, g, t, heldRow, heldCol, clock, false, false, true)
+            drawTile(c, g, t, heldRow, heldCol, clock, false, false, t.id == g.grabbedId)
         }
     }
 
@@ -117,7 +136,9 @@ class BoardRenderer(private val ui: Ui, private val art: TileArt) {
         var h = cell
         var filter: ColorFilter? = null
         when (t.state) {
-            TileState.SWAPPING -> x -= t.swapDir * cell * (t.timer.toFloat() / Game.SWAP_FRAMES)
+            TileState.SWAPPING -> if (t.id != carriedId) x -= t.swapDir * cell * maxOf(0f, (t.timer - ui.ahead) / Game.SWAP_FRAMES)
+            // it will be a cell lower on the next tick, if there is nothing under it
+            TileState.FALLING -> if (r > 0 && g.grid[r - 1][col].let { it.kind == 0 || it.state == TileState.FALLING }) y += cell * ui.ahead
             TileState.LANDING -> {
                 // a quick squash and rebound
                 val p = 1f - t.timer.toFloat() / Game.LAND_FRAMES
@@ -151,6 +172,7 @@ class BoardRenderer(private val ui: Ui, private val art: TileArt) {
                 y += cell - h
             }
         }
+        if (t.id != 0 && t.id == carriedId) x += carriedX
         if (grey) filter = TileArt.GREY
         if (held) {
             val grow = cell * 0.05f
@@ -162,6 +184,7 @@ class BoardRenderer(private val ui: Ui, private val art: TileArt) {
             art.stamp(c, t.kind, x, y, w, h, filter)
         }
         if (t.frozen) art.drawFrozen(c, x, y, w, h)
+        if (t.ink > 0 && !grey) art.drawInk(c, x, y, w, h, minOf(1f, t.ink / 24f), t.id)
         if (t.power && !grey) art.drawPower(c, x, y, w, h, 0.5f + 0.5f * sin(clock * 0.2f))
     }
 

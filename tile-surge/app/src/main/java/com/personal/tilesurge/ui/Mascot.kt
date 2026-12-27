@@ -21,6 +21,7 @@ class Mascot {
         const val SKIN = 0xFF5FDDA2.toInt()
         const val SKIN_DARK = 0xFF2FA57A.toInt()
         const val SKIN_LIGHT = 0xFF9BF2C6.toInt()
+        const val SPOT = 0xFFF6A84B.toInt()
         const val BELLY = 0xFFFFF1CF.toInt()
         const val BLUSH = 0xB3FF8F86.toInt()
         const val INK = 0xFF1D2340.toInt()
@@ -91,7 +92,7 @@ class Mascot {
             val px = cx - cos(a) * r
             val py = -18f + sin(a) * r * 0.95f - t * 2f
             val w = 7.6f * (1f - t * 0.55f)
-            if (pass == 0) pen.dot(px, py + 1.4f, w, SKIN_DARK) else pen.dot(px, py, w * 0.93f, SKIN)
+            if (pass == 0) pen.dot(px, py + 1.4f, w, SKIN_DARK) else pen.dot(px, py, w * 0.93f, if (i % 6 >= 4) SPOT else SKIN)
         }
     }
 
@@ -132,23 +133,30 @@ class Mascot {
     private fun head(mood: Mood, clock: Int, look: Float) {
         // the bumps its eyes sit in, then the wide head
         for (s in SIDES) {
-            pen.dot(s * 22f, -76f, 15.5f, SKIN_DARK)
-            pen.dot(s * 22f, -77f, 14.6f, SKIN)
+            pen.dot(s * 23f, -71f, 15.2f, SKIN_DARK)
+            pen.dot(s * 23f, -72f, 14.4f, SKIN)
         }
         pen.oval(0f, -60.5f, 37f, 24f, SKIN_DARK)
         pen.oval(0f, -62f, 36f, 23.5f, SKIN)
-        pen.oval(0f, -72f, 20f, 9f, SKIN_LIGHT.withAlpha(0.45f))
+        pen.oval(0f, -77f, 20f, 9f, SKIN)
+        pen.oval(0f, -75f, 18f, 8f, SKIN_LIGHT.withAlpha(0.45f))
+        // the spots every gecko has
+        for (s in SIDES) {
+            pen.dot(s * 9f, -82f, 2.5f, SPOT)
+            pen.dot(s * 34f, -61f, 2.3f, SPOT)
+            pen.dot(s * 31f, -48.5f, 1.8f, SPOT)
+        }
         // the mark on its forehead: a tiny painted tile
-        pen.star(0f, -75f, 7.4f, 3.2f, 4, MARK)
-        pen.dot(0f, -75f, 2f, MARK_DOT)
-        for (s in SIDES) pen.oval(s * 27f, -55f, 6.5f, 4.2f, BLUSH)
+        pen.star(0f, -72f, 7.2f, 3.1f, 4, MARK)
+        pen.dot(0f, -72f, 2f, MARK_DOT)
+        for (s in SIDES) pen.oval(s * 24f, -52f, 6.2f, 4f, BLUSH)
         // nostrils
-        for (s in SIDES) pen.dot(s * 3.4f, -62.5f, 0.9f, SKIN_DARK)
+        for (s in SIDES) pen.dot(s * 3.4f, -61.5f, 0.9f, SKIN_DARK)
 
         val blink = mood == Mood.SLEEP || (mood != Mood.WOW && clock % 210 < 7)
         for (s in SIDES) {
-            val ex = s * 21f
-            val ey = -76f
+            val ex = s * 22.5f
+            val ey = -71f
             when {
                 mood == Mood.CHEER -> {
                     pen.dot(ex, ey, 12.4f, WHITE)
@@ -190,9 +198,9 @@ class Mascot {
         if (mood == Mood.WORRY) {
             // a bead of sweat runs down
             val t = (clock % 60) / 60f
-            drop(38f, -80f + 14f * t, 3.4f, 0xFF9ADBFF.toInt().withAlpha(1f - t))
+            drop(41f, -78f + 14f * t, 3.4f, 0xFF9ADBFF.toInt().withAlpha(1f - t))
         }
-        if (mood == Mood.SAD) drop(29f, -62f + (clock % 90) / 90f * 14f, 3f, 0xFF9ADBFF.toInt())
+        if (mood == Mood.SAD) drop(31f, -58f + (clock % 90) / 90f * 14f, 3f, 0xFF9ADBFF.toInt())
         if (mood == Mood.SLEEP) {
             for (i in 0..2) {
                 val t = ((clock + i * 40) % 120) / 120f

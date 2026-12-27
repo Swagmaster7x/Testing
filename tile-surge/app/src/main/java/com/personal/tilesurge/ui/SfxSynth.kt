@@ -1,46 +1,30 @@
 package com.personal.tilesurge.ui
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.math.PI
-import kotlin.math.asin
-import kotlin.math.exp
-import kotlin.math.pow
-import kotlin.math.sin
 import kotlin.math.tanh
 
-enum class Sfx { TAP, SWAP, LAND, MATCH, POP, COMBO, CHAIN, ROW, WARN, LEVEL, LINE, READY, GO, OVER, CLEAR, BREAK, POWER, THUD, FEVER }
+enum class Sfx {
+    TAP, SWAP, LAND, MATCH, POP, COMBO, CHAIN, ROW, WARN, LEVEL, LINE, READY, GO, OVER, CLEAR, BREAK, POWER, THUD, FEVER,
+    BOSS_HIT, BOSS_BLOCK, BOSS_ATTACK, BOSS_RAGE, BOSS_DOWN, STAR }
 
 /**
  * Makes every sound in the game out of a few tones: no recordings, no audio files.
  * (No Android code here, so the plain unit tests can check each sound.)
  */
 object SfxSynth {
-    const val RATE = 22050
+    const val RATE = Waves.RATE
 
     /** Bump when a sound changes, so phones drop the old cached files. */
     const val VERSION = 2
 
-    private const val SINE = 0
-    private const val TRIANGLE = 1
-    private const val SQUARE = 2
+    private const val SINE = Waves.SINE
+    private const val TRIANGLE = Waves.TRIANGLE
+    private const val SQUARE = Waves.SQUARE
 
     /** The sound as 16-bit mono samples at [RATE]. */
     fun pcm(s: Sfx): ShortArray = design(s).pcm()
 
     /** The sound as a complete WAV file. */
-    fun wav(s: Sfx): ByteArray {
-        val pcm = pcm(s)
-        val bytes = ByteBuffer.allocate(44 + pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-        bytes.put("RIFF".toByteArray(Charsets.US_ASCII)).putInt(36 + pcm.size * 2)
-        bytes.put("WAVE".toByteArray(Charsets.US_ASCII))
-        bytes.put("fmt ".toByteArray(Charsets.US_ASCII)).putInt(16)
-        bytes.putShort(1).putShort(1) // PCM, mono
-        bytes.putInt(RATE).putInt(RATE * 2).putShort(2).putShort(16)
-        bytes.put("data".toByteArray(Charsets.US_ASCII)).putInt(pcm.size * 2)
-        for (v in pcm) bytes.putShort(v)
-        return bytes.array()
-    }
+    fun wav(s: Sfx): ByteArray = Waves.wav(pcm(s))
 
     private fun design(s: Sfx): Clip = when (s) {
         Sfx.TAP -> Clip(70).tone(0, 60, 700f, 640f, 0.45f, SINE, 5f)
@@ -71,6 +55,21 @@ object SfxSynth {
         Sfx.FEVER -> Clip(520)
             .tone(0, 140, 784f, 784f, 0.26f, TRIANGLE, 3f).tone(100, 140, 988f, 988f, 0.26f, TRIANGLE, 3f)
             .tone(200, 140, 1175f, 1175f, 0.26f, TRIANGLE, 3f).tone(300, 210, 1568f, 1568f, 0.30f, TRIANGLE, 3f)
+        // a drum and a crack
+        Sfx.BOSS_HIT -> Clip(240).tone(0, 210, 190f, 62f, 0.62f, SINE, 4f).tone(0, 90, 720f, 240f, 0.22f, SQUARE, 5f).noise(4, 50, 0.20f)
+        // a dull clang
+        Sfx.BOSS_BLOCK -> Clip(300).tone(0, 280, 1240f, 1220f, 0.20f, TRIANGLE, 5f).tone(0, 280, 1870f, 1850f, 0.14f, SINE, 5f).tone(0, 60, 420f, 380f, 0.24f, SQUARE, 5f)
+        // a growl that swells, then lands
+        Sfx.BOSS_ATTACK -> Clip(520)
+            .tone(0, 260, 92f, 190f, 0.34f, SQUARE, 0.6f).tone(0, 260, 97f, 201f, 0.26f, TRIANGLE, 0.6f)
+            .tone(250, 260, 150f, 46f, 0.62f, SINE, 3f).noise(255, 90, 0.22f)
+        Sfx.BOSS_RAGE -> Clip(760)
+            .tone(0, 240, 120f, 240f, 0.30f, SQUARE, 0.5f).tone(200, 240, 140f, 300f, 0.30f, SQUARE, 0.5f)
+            .tone(420, 330, 300f, 70f, 0.42f, TRIANGLE, 1.6f).tone(420, 330, 150f, 40f, 0.42f, SINE, 1.6f)
+        Sfx.BOSS_DOWN -> Clip(1100)
+            .tone(0, 420, 520f, 130f, 0.34f, TRIANGLE, 1.2f).tone(400, 260, 130f, 48f, 0.66f, SINE, 3f).noise(405, 120, 0.24f)
+            .tone(620, 160, 784f, 784f, 0.24f, TRIANGLE, 3f).tone(730, 160, 1046f, 1046f, 0.24f, TRIANGLE, 3f).tone(840, 250, 1568f, 1568f, 0.26f, TRIANGLE, 3f)
+        Sfx.STAR -> Clip(300).tone(0, 280, 1318f, 1318f, 0.28f, TRIANGLE, 4f).tone(30, 260, 1976f, 1976f, 0.18f, SINE, 4f)
         Sfx.READY -> Clip(200).tone(0, 180, 660f, 660f, 0.32f, TRIANGLE, 3f)
         Sfx.GO -> Clip(420).tone(0, 400, 990f, 990f, 0.34f, TRIANGLE, 3f).tone(0, 400, 1485f, 1485f, 0.10f, SINE, 3f)
         Sfx.OVER -> Clip(1000)
@@ -98,25 +97,8 @@ object SfxSynth {
          * @param fade how fast it dies away: about 3 rings on, 6 is a short pluck
          */
         fun tone(startMs: Int, ms: Int, f0: Float, f1: Float, volume: Float, shape: Int, fade: Float): Clip {
-            val start = RATE * startMs / 1000
-            val n = RATE * ms / 1000
-            var phase = 0.0
-            for (i in 0 until n) {
-                val at = start + i
-                if (at >= data.size) break
-                val t = i.toFloat() / n
-                val f = f0 * (f1 / f0).pow(t)
-                phase += 2.0 * PI * f / RATE
-                val wave = when (shape) {
-                    TRIANGLE -> (2.0 / PI * asin(sin(phase))).toFloat()
-                    SQUARE -> if (sin(phase) >= 0) 0.6f else -0.6f
-                    else -> sin(phase).toFloat()
-                }
-                // a few milliseconds of fade at each end, so nothing clicks
-                val attack = minOf(1f, i / (RATE * 0.004f))
-                val release = minOf(1f, (n - i) / (RATE * 0.006f))
-                data[at] += wave * volume * attack * release * exp(-fade * t)
-            }
+            Waves.tone(data, RATE * startMs / 1000, RATE * ms / 1000, f0.toDouble(), f1.toDouble(), volume, shape, fade,
+                attack = RATE * 0.004f, release = RATE * 0.006f)
             return this
         }
 

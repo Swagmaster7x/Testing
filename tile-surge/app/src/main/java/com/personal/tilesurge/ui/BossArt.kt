@@ -381,7 +381,7 @@ class BossArt {
         // the head, with its horn
         pen.oval(0f, -26f, 23f, 18f, 0xFF2E2340.toInt())
         pen.oval(0f, -27.5f, 22f, 16.5f, 0xFF57437A.toInt())
-        pen.shape(OCHRE) { moveTo(-5f, -42f); quadTo(-4f, -58f - 6f * p.strike, 6f, -62f - 6f * p.strike); quadTo(4f, -50f, 6f, -42f); close() }
+        pen.shape(0xFFCDB8EE.toInt()) { moveTo(-5f, -42f); quadTo(-4f, -58f - 6f * p.strike, 6f, -62f - 6f * p.strike); quadTo(4f, -50f, 6f, -42f); close() }
         eyes(-29f, 10.5f, 7.4f, p, clock, 0xFF1D1430.toInt())
         grin(-19f, 10f, 8f, p, OCHRE)
     }

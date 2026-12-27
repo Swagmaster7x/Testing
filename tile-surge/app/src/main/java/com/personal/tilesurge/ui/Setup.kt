@@ -25,13 +25,16 @@ sealed class Setup {
     class Duel : Setup()
     class Lesson(val number: Int) : Setup()
 
+    /** The boss at the end of [world]. */
+    class Boss(val world: Int) : Setup()
+
     /** One line of text that says what this is, for a game saved part-way; null for things not worth saving. */
     fun encode(): String? = when (this) {
         is Infinite -> "I,${difficulty.ordinal},$startLevel"
         is Stage -> "S,$number"
         is Timed -> "T,${difficulty.ordinal},$startLevel"
         is Daily -> "D,$day"
-        is Puzzle, is Lesson, is Versus, is Duel -> null
+        is Puzzle, is Lesson, is Versus, is Duel, is Boss -> null
     }
 
     companion object {

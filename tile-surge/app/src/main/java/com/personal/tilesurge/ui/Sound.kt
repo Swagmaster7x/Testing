@@ -30,8 +30,10 @@ class Sound(context: Context, private val prefs: Prefs) {
 
     // ---- music
     private var music: MediaPlayer? = null
-    private var musicFile: File? = null
+    private val musicFiles = arrayOfNulls<File>(Tune.entries.size)
+    private var tune = Tune.MAIN
     private var musicWanted = false
+    private var musicReady = false
 
     /**
      * Says whether the tune should be playing right now (the app is in front). It plays only if the
@@ -42,20 +44,33 @@ class Sound(context: Context, private val prefs: Prefs) {
         syncMusic()
     }
 
+    /** Changes the tune, if it is not already this one. */
+    fun play(next: Tune) {
+        if (next == tune) return
+        tune = next
+        try {
+            music?.release()
+        } catch (e: Exception) {
+        }
+        music = null
+        syncMusic()
+    }
+
     /** Call after the music switch changes. */
     fun syncMusic() {
         val on = musicWanted && prefs.music
         try {
             val m = music
             if (!on) {
-                if (m != null && m.isPlaying) m.pause()
+                if (m != null && musicReady && m.isPlaying) m.pause()
                 return
             }
             if (m != null) {
-                if (!m.isPlaying) m.start()
+                if (musicReady && !m.isPlaying) m.start()
                 return
             }
-            val f = musicFile ?: return // still being made; it starts when it is ready
+            val f = musicFiles[tune.ordinal] ?: return // still being made; it starts when it is ready
+            musicReady = false
             music = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
@@ -66,8 +81,14 @@ class Sound(context: Context, private val prefs: Prefs) {
                 setDataSource(f.path)
                 isLooping = true
                 setVolume(MUSIC_VOLUME, MUSIC_VOLUME)
-                prepare()
-                start()
+                // opening the file is left to the player's own thread, so changing tunes never costs a frame
+                setOnPreparedListener { m ->
+                    if (m === music) {
+                        musicReady = true
+                        syncMusic()
+                    }
+                }
+                prepareAsync()
             }
         } catch (e: Exception) {
             // no tune is better than no game
@@ -100,17 +121,20 @@ class Sound(context: Context, private val prefs: Prefs) {
                         val live = pool ?: return@post
                         for (s in Sfx.entries) ids[s.ordinal] = live.load(files[s.ordinal].path, 1)
                     }
-                    // the tune takes a little longer to work out, so it comes second
-                    val tune = File(File(appContext.cacheDir, "sfx"), "music_v${MusicSynth.VERSION}.wav")
-                    if (!tune.exists() || tune.length() < 1000) {
-                        val tmp = File(tune.path + ".tmp")
-                        FileOutputStream(tmp).use { it.write(MusicSynth.wav()) }
-                        tmp.renameTo(tune)
-                    }
-                    main.post {
-                        if (pool != null) {
-                            musicFile = tune
-                            syncMusic()
+                    // the tunes take a little longer to work out, so they come second
+                    for (t in Tune.entries) {
+                        val name = if (t == Tune.MAIN) "music" else t.name.lowercase()
+                        val f = File(File(appContext.cacheDir, "sfx"), "${name}_v${MusicSynth.VERSION}.wav")
+                        if (!f.exists() || f.length() < 1000) {
+                            val tmp = File(f.path + ".tmp")
+                            FileOutputStream(tmp).use { it.write(MusicSynth.wav(t)) }
+                            tmp.renameTo(f)
+                        }
+                        main.post {
+                            if (pool != null) {
+                                musicFiles[t.ordinal] = f
+                                if (t == tune) syncMusic()
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -152,7 +176,7 @@ class Sound(context: Context, private val prefs: Prefs) {
         } catch (e: Exception) {
         }
         music = null
-        musicFile = null
+        musicFiles.fill(null)
         player?.removeCallbacksAndMessages(null)
         playThread?.quitSafely()
         player = null

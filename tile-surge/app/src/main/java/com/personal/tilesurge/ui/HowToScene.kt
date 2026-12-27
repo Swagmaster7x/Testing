@@ -2,11 +2,15 @@ package com.personal.tilesurge.ui
 
 import android.graphics.Canvas
 import com.personal.tilesurge.core.Game
+import com.personal.tilesurge.core.Goal
 
 /** How to play, a page at a time. Each page has a small board that plays the idea out. */
 class HowToScene(app: App) : Scene(app) {
 
-    private class Page(val title: String, val text: String, val demo: Demo)
+    /** What a page shows above its text: a small board playing itself, the kinds of stage, or a boss. */
+    private enum class Picture { BOARD, GOALS, BOSS }
+
+    private class Page(val title: String, val text: String, val demo: Demo, val picture: Picture = Picture.BOARD)
 
     private val pages = listOf(
         Page(
@@ -46,10 +50,29 @@ class HowToScene(app: App) : Scene(app) {
             Demos.surge(),
         ),
         Page(
-            "WAYS TO PLAY",
-            "STAGE CLEAR: clear everything above the line, or whatever else the stage asks.\n" +
-                "INFINITE: no end. SCORE ATTACK: two minutes. VERSUS: send blockers to the computer before it buries you.",
+            "CLEAR THE LINE",
+            "Most stages bring a line up from below. Clear every tile above it and the stage is won.\n" +
+                "The quicker you are, the more stars you get.",
             Demos.line(),
+        ),
+        Page(
+            "WHAT STAGES ASK",
+            "The little picture on each stage of the map says what it wants.",
+            Demos.line(),
+            Picture.GOALS,
+        ),
+        Page(
+            "BOSSES",
+            "A boss waits at the end of every world. Everything you clear is a blow, and big clears and chains hit much harder.\n" +
+                "Watch the ring: when it is full, the boss strikes. Chains and combos push it back.",
+            Demos.chain(),
+            Picture.BOSS,
+        ),
+        Page(
+            "OTHER WAYS TO PLAY",
+            "INFINITE: no end. SCORE ATTACK: two minutes. DAILY: the same board for everyone.\n" +
+                "VERSUS: send blockers to the computer before it buries you.",
+            Demos.rise(),
         ),
     )
 
@@ -133,6 +156,12 @@ class HowToScene(app: App) : Scene(app) {
 
         val demo = page.demo
         val g = demo.game
+        if (page.picture == Picture.GOALS) drawGoals(c)
+        if (page.picture == Picture.BOSS) drawBoss(c)
+        if (page.picture != Picture.BOARD) {
+            finish(c)
+            return
+        }
         board.draw(c, g, clock)
 
         // the pretend raise button under the board
@@ -167,6 +196,35 @@ class HowToScene(app: App) : Scene(app) {
             ui.text(c, demo.caption, cx, y, size, Palette.withAlpha(0xFF06272A.toInt(), a))
         }
 
+        finish(c)
+    }
+
+    /** Every kind of stage, with the picture the map uses for it. */
+    private fun drawGoals(c: Canvas) {
+        val l = colLeft + 30f * u
+        val h = minOf(40f * u, (textTop - 24f * u - board.top) / GOALS.size)
+        for ((i, g) in GOALS.withIndex()) {
+            val y = board.top + h * (i + 0.5f)
+            ui.roundRect(c, l, y - h * 0.42f, colRight - 30f * u, y + h * 0.42f, h * 0.3f, Palette.withAlpha(Palette.PANEL, 0.9f))
+            ui.icon(c, g.first.icon(), l + 24f * u, y, 19f * u, Palette.TEAL)
+            ui.text(c, g.second, l + 48f * u, y, ui.fitSize(g.second, 13.5f * u, colRight - 40f * u - l - 48f * u, ui.semi), Palette.TEXT, android.graphics.Paint.Align.LEFT, ui.semi)
+        }
+    }
+
+    private fun drawBoss(c: Canvas) {
+        val y = textTop - 34f * u
+        val room = y - board.top
+        val turn = clock / 200 % 12 + 1
+        val t = clock % 200 / 200f
+        ui.bosses.draw(c, turn, safe.centerX() + 62f * u, y, minOf(room, 170f * u), clock, BossPose(wind = t, strike = maxOf(0f, 1f - t * 8f)))
+        ui.mascot.draw(c, safe.centerX() - 88f * u, y, minOf(room * 0.62f, 104f * u), if (t > 0.8f) Mood.WORRY else Mood.HAPPY, clock, 1f)
+        val name = com.personal.tilesurge.core.Bosses.get(turn).name
+        ui.outlinedText(c, name, safe.centerX() + 62f * u, y + 18f * u, 14f * u, Palette.TEXT, Palette.PANEL_DARK, 4f * u)
+    }
+
+    /** The words, the dots and the buttons. */
+    private fun finish(c: Canvas) {
+        val cx = safe.centerX()
         ui.paragraph(c, page.text, cx, textTop, colRight - colLeft - 48f * u, 15f * u, Palette.TEXT)
 
         // which page this is
@@ -189,5 +247,18 @@ class HowToScene(app: App) : Scene(app) {
         ui.line.color = 0xE6FFFFFF.toInt()
         ui.line.strokeWidth = 2.2f * u
         c.drawCircle(x, y, 13f * u, ui.line)
+    }
+
+    private companion object {
+        val GOALS = listOf(
+            Goal.LINE to "Clear everything above the line",
+            Goal.BREAK to "Break every blocker",
+            Goal.CHAINS to "Make a number of chains",
+            Goal.SURVIVE to "Hold out while blockers fall",
+            Goal.COLLECT to "Collect one kind of tile",
+            Goal.THAW to "Thaw every frozen tile",
+            Goal.COMBOS to "Clear four or more at once",
+            Goal.RUSH to "Clear enough before time runs out",
+        )
     }
 }

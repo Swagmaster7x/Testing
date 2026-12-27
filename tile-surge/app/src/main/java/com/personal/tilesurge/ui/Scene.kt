@@ -78,6 +78,9 @@ abstract class Scene(val app: App) {
 
     open val keepScreenOn: Boolean get() = false
 
+    /** Drawn on every refresh of the screen, and not just on every tick: for a game in progress. */
+    open val smooth: Boolean get() = false
+
     open fun onTouch(e: MotionEvent): Boolean = touchButtons(e)
 
     protected fun drawButtons(c: Canvas) {

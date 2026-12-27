@@ -4,6 +4,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.MotionEvent
+import com.personal.tilesurge.core.Bosses
+import com.personal.tilesurge.core.BossFight
 import com.personal.tilesurge.core.Bot
 import com.personal.tilesurge.core.Difficulty
 import com.personal.tilesurge.core.EventType
@@ -11,13 +13,16 @@ import com.personal.tilesurge.core.Game
 import com.personal.tilesurge.core.GameMode
 import com.personal.tilesurge.core.Goal
 import com.personal.tilesurge.core.Hint
+import com.personal.tilesurge.core.Attack
 import com.personal.tilesurge.core.Phase
 import com.personal.tilesurge.core.Puzzles
 import com.personal.tilesurge.core.Speed
 import com.personal.tilesurge.core.Stages
 import com.personal.tilesurge.core.Tile
+import com.personal.tilesurge.core.TileState
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.pow
@@ -56,6 +61,24 @@ private class Hand(val board: BoardRenderer, val raiseRect: RectF, private val s
     var fingerX = 0f
     var fingerY = 0f
 
+    /** Where and when the finger came down, to tell a flick from a slow slide. */
+    var downX = 0f
+    var downY = 0f
+    var downTime = 0L
+
+    /** The tile has changed columns since it was picked up. */
+    var moved = false
+
+    /** Which way the tile last stepped, until it has settled: turning back takes a clearer move than going on. */
+    var heading = 0
+    var lastCol = 0
+
+    /** A tile that was touched while it was still falling. It is picked up the moment it can be. */
+    var wantId = 0
+
+    /** The column the carried tile was in when it was last drawn, or -1. */
+    var carriedCol = -1
+
     /** A finger was put down on the well during READY; it picks up whatever is under it at GO. */
     var waitingForGo = false
 
@@ -65,6 +88,18 @@ private class Hand(val board: BoardRenderer, val raiseRect: RectF, private val s
     /** The finger has lifted but the tile is still on its way to where it was dropped. */
     var lettingGo = false
     var lettingGoFrames = 0
+
+    fun startAt(id: Int, x: Float, y: Float, time: Long) {
+        boardFinger = id
+        fingerX = x
+        fingerY = y
+        downX = x
+        downY = y
+        downTime = time
+        lettingGo = false
+        waitingForGo = false
+        wantId = 0
+    }
 }
 
 /** The game itself: the well, the readouts above it, the raise button below it, and the pause and result panels. */
@@ -121,6 +156,29 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     /** The stage's goal, if this is a stage. */
     private val stageDef = (setup as? Setup.Stage)?.let { Stages.get(it.number) }
 
+    /** The boss fight, and the ring it is shown in, if this is one. */
+    private var arena: BossArena? = null
+    val fight: BossFight? get() = arena?.fight
+
+    /** The world whose scenery is behind the well; 0 = the player's own backdrop. */
+    private val world: Int = when (val s = setup) {
+        is Setup.Boss -> s.world
+        is Setup.Stage -> if (app.prefs.worldScenery) Stages.worldOf(s.number).number else 0
+        else -> 0
+    }
+
+    /** Where the last clear was: a blow at the boss sets out from there. */
+    private var clearX = 0f
+    private var clearY = 0f
+
+    /** The tile set a boss has just handed over, for the result panel. */
+    var prize: String? = null
+        private set
+
+    /** Frames the mascot goes on cheering, and whether it is amazed. */
+    private var cheer = 0
+    private var amazed = false
+
     /** New players are shown where a chain is waiting, once they have looked at the board for a while. */
     private val hintsWanted = (setup is Setup.Stage || setup is Setup.Infinite) && app.prefs.stat("chain_steps") < HINTS_UNTIL
     private var idle = 0
@@ -130,6 +188,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     private enum class Panel { NONE, PAUSED, RESULT }
 
     private var panel = Panel.NONE
+    private var panelAge = 0
     private var clock = 0
     private var endFrames = 0
     private var newBest = false
@@ -144,7 +203,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     private val panelRect = RectF()
 
     // ---- touch
-/** The second player's raise button (two players only). */
+    /** The second player's raise button (two players only). */
     val raiseRect2 = RectF()
     private val duel = setup is Setup.Duel
     private val hand = Hand(board, raiseRect) { game }
@@ -160,6 +219,9 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     private val sparks = ArrayList<Spark>()
     private val popups = ArrayList<Popup>()
     private var banner = ""
+
+    /** A tile shown after the banner's words; 0 = none. */
+    private var bannerTile = 0
     private var bannerAge = BANNER_FRAMES
     private var goAge = GO_FRAMES
     private val random = Random(7)
@@ -197,6 +259,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     init {
         buttons += listOf(pauseButton, resumeButton, restartButton, quitButton, nextButton, continueButton, againButton, menuButton)
         startRival()
+        startFight()
         // a game picked up again waits on its pause panel until the player is ready
         showPanel(if (resumed != null) Panel.PAUSED else Panel.NONE)
     }
@@ -206,6 +269,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         return when (val s = setup) {
             is Setup.Infinite -> Game.infinite(s.difficulty, s.startLevel, seed)
             is Setup.Stage -> Game.stage(Stages.get(s.number), seed)
+            is Setup.Boss -> Game.boss(Bosses.get(s.world), seed)
             is Setup.Timed -> Game.timed(s.difficulty, s.startLevel, seed)
             is Setup.Daily -> Game.timed(Setup.DAILY_DIFFICULTY, Setup.DAILY_LEVEL, Setup.dailySeed(s.day))
             is Setup.Puzzle -> Game.puzzle(Puzzles.get(s.number))
@@ -213,6 +277,17 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             is Setup.Versus, is Setup.Duel -> Game.infinite(Difficulty.NORMAL, VERSUS_LEVEL, seed).also { it.selfBlocks = false }
         }
     }
+
+    /** A boss is a little more tired for every fight it has won, so nobody is stuck on one for good. */
+    private fun startFight() {
+        val s = setup as? Setup.Boss ?: return
+        val old = arena?.rect
+        arena = BossArena(app, BossFight(game, Bosses.get(s.world), tiredness(s.world))).also {
+            if (old != null) it.place(old.left, old.top, old.right, old.bottom)
+        }
+    }
+
+    private fun tiredness(world: Int): Int = minOf(40, app.prefs.bossLosses(world) * 8)
 
     /** Versus: sets the computer up with a well of its own. Its skill is how often it gets to think. */
     private fun startRival() {
@@ -263,6 +338,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     private fun recordToBeat(): Int = when (val s = setup) {
         is Setup.Infinite -> app.prefs.bestScore(s.difficulty)
         is Setup.Stage -> app.prefs.bestStageFrames(s.number)
+        is Setup.Boss -> app.prefs.bestBossFrames(s.world)
         is Setup.Timed -> app.prefs.bestTimed(s.difficulty)
         is Setup.Daily -> app.prefs.dailyBest(s.day)
         is Setup.Puzzle, is Setup.Lesson, is Setup.Versus, is Setup.Duel -> 0
@@ -282,6 +358,8 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     override val keepScreenOn: Boolean
         get() = panel == Panel.NONE && (game.phase == Phase.PLAYING || game.phase == Phase.COUNTDOWN)
 
+    override val smooth: Boolean get() = panel == Panel.NONE
+
     val isPaused: Boolean get() = panel == Panel.PAUSED
     val showsResult: Boolean get() = panel == Panel.RESULT
 
@@ -298,10 +376,12 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         val l = colLeft + 12f * u
         val r = colRight - 12f * u
         val hudTop = safe.top + 10f * u
-        val hudH = 56f * u
+        val ring = arena
+        val hudH = if (ring != null) 84f * u else 56f * u
         val gap = 8f * u
         val pauseW = 46f * u
-        pauseButton.set(r - pauseW, hudTop, r, hudTop + hudH)
+        pauseButton.set(r - pauseW, hudTop, r, hudTop + 56f * u)
+        ring?.place(l, hudTop, r - pauseW - gap, hudTop + hudH)
         val cardsW = r - l - pauseW - gap * 3
         val w0 = cardsW * 0.42f
         val w1 = cardsW * 0.27f
@@ -370,6 +450,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             val t = top + (cardH + cardGap) * (i + 1)
             cards[i].set(sl, t, sl + sideW, t + cardH)
         }
+        arena?.place(sl, top + cardH + cardGap, sl + sideW, board.bottom)
         val rl = board.right + gap
         raiseRect.set(rl, board.bottom - 110f * u, rl + sideW, board.bottom + 4f * u)
         rivalBeside = twin > 0f
@@ -417,7 +498,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             Panel.RESULT -> listOf(nextButton, continueButton, againButton, menuButton).filter { it.visible }
             Panel.NONE -> emptyList()
         }
-        val head = if (panel == Panel.RESULT) 196f * u + (if (coinsEarned > 0) 20f * u else 0f) + (if (missionsDone.isNotEmpty()) 20f * u else 0f) else 64f * u
+        val head = if (panel == Panel.RESULT) 196f * u + (if (coinsEarned > 0) 20f * u else 0f) + (if (missionsDone.isNotEmpty()) 20f * u else 0f) + (if (prize != null) 20f * u else 0f) else 64f * u
         val ph = head + shown.size * (bh + gap) + 14f * u
         val cx = safe.centerX()
         val cy = safe.centerY()
@@ -431,18 +512,23 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
 
     private fun showPanel(p: Panel) {
         panel = p
+        panelAge = 0
         val stage = setup as? Setup.Stage
+        val boss = setup as? Setup.Boss
         val puzzle = setup as? Setup.Puzzle
         val lessons = setup is Setup.Lesson
         resumeButton.visible = p == Panel.PAUSED
         restartButton.visible = p == Panel.PAUSED
         quitButton.visible = p == Panel.PAUSED
         val cleared = game.phase == Phase.STAGE_CLEAR
-        val more = (stage != null && stage.number < Stages.COUNT) || (puzzle != null && puzzle.number < Puzzles.COUNT)
+        val more = (stage != null && stage.number < Stages.COUNT) || (puzzle != null && puzzle.number < Puzzles.COUNT) ||
+            bossNext > 0 || (boss != null && boss.world < Bosses.all.size)
         nextButton.visible = p == Panel.RESULT && ((cleared && more) || lessons)
         nextButton.label = when {
             lessons -> "PLAY STAGE 1"
             puzzle != null -> "NEXT PUZZLE"
+            boss != null -> "ON TO WORLD ${boss.world + 1}"
+            bossNext > 0 -> "FACE THE BOSS"
             else -> "NEXT STAGE"
         }
         againButton.visible = p == Panel.RESULT
@@ -454,16 +540,16 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         againButton.style = if (nextButton.visible) ButtonStyle.PLAIN else ButtonStyle.PRIMARY
         againButton.label = when {
             lessons -> "READ THE RULES"
-            (stage != null || puzzle != null) && !cleared -> "TRY AGAIN"
+            (stage != null || puzzle != null || boss != null) && !cleared -> "TRY AGAIN"
             else -> "PLAY AGAIN"
         }
         menuButton.label = when {
-            stage != null -> "STAGES"
+            stage != null || boss != null -> "MAP"
             puzzle != null -> "PUZZLES"
             else -> "MENU"
         }
         quitButton.label = when {
-            stage != null -> "QUIT TO STAGES"
+            stage != null || boss != null -> "QUIT TO MAP"
             puzzle != null -> "QUIT TO PUZZLES"
             lessons -> "SKIP THE LESSONS"
             else -> "QUIT TO MENU"
@@ -471,6 +557,14 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         pauseButton.enabled = p == Panel.NONE
         if (width > 0f) layoutPanel()
     }
+
+    /** The world whose boss comes next, if this is the last stage of a world with its boss still standing; or 0. */
+    private val bossNext: Int
+        get() {
+            val s = setup as? Setup.Stage ?: return 0
+            val w = Stages.worldOf(s.number)
+            return if (s.number == w.last && !app.prefs.bossBeaten(w.number)) w.number else 0
+        }
 
     // ------------------------------------------------------------ pausing, leaving, starting over
 
@@ -500,12 +594,15 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         app.prefs.clearSavedGame()
         game = newGame()
         startRival()
+        startFight()
         resetRound()
     }
 
     private fun nextStage() {
         when (val s = setup) {
-            is Setup.Stage -> app.go(PlayScene(app, Setup.Stage(s.number + 1)))
+            is Setup.Stage -> app.go(PlayScene(app, if (bossNext > 0) Setup.Boss(bossNext) else Setup.Stage(s.number + 1)))
+            // the map shows the new world opening up
+            is Setup.Boss -> app.go(StageSelectScene(app, page = s.world))
             is Setup.Puzzle -> app.go(PlayScene(app, Setup.Puzzle(s.number + 1)))
             is Setup.Lesson -> app.go(PlayScene(app, Setup.Stage(1)))
             else -> Unit
@@ -515,8 +612,9 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     private fun quit() {
         app.prefs.clearSavedGame()
         if (setup is Setup.Lesson) app.prefs.lessonsDone = true
-        app.go(when (setup) {
-            is Setup.Stage -> StageSelectScene(app)
+        app.go(when (val s = setup) {
+            is Setup.Stage -> StageSelectScene(app, page = Stages.worldOf(s.number).number - 1)
+            is Setup.Boss -> StageSelectScene(app, page = s.world - 1)
             is Setup.Puzzle -> StageSelectScene(app, puzzles = true)
             is Setup.Infinite -> InfiniteSetupScene(app)
             is Setup.Timed -> InfiniteSetupScene(app, timed = true)
@@ -543,6 +641,8 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         hintCell = -1
         coinsEarned = 0
         missionsDone = emptyList()
+        prize = null
+        cheer = 0
         continued = false
         countedTiles = 0
         countedBlocks = 0
@@ -571,6 +671,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             h.raiseFinger = -1
             h.lettingGo = false
             h.waitingForGo = false
+            h.wantId = 0
             h.game.release()
             h.game.raiseHeld = false
         }
@@ -600,7 +701,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                     pause()
                 } else {
                     // each player's fingers are their own: a touch belongs to whoever's well or button it lands on
-                    for (h in hands) if (fingerDown(h, id, x, y)) break
+                    for (h in hands) if (fingerDown(h, id, x, y, e.eventTime)) break
                 }
             }
             MotionEvent.ACTION_MOVE -> {
@@ -624,7 +725,9 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                         h.fingerX = e.getX(i)
                         h.boardFinger = -1
                         h.waitingForGo = false
+                        h.wantId = 0
                         if (h.game.grabbedId != 0) {
+                            flick(h, e.getY(i), e.eventTime)
                             // Let the tile finish its trip to where the finger left it, then let go.
                             h.lettingGo = true
                             h.lettingGoFrames = 30
@@ -639,7 +742,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     }
 
     /** A finger has come down at [x], [y]. True if it landed on [h]'s raise button or well. */
-    private fun fingerDown(h: Hand, id: Int, x: Float, y: Float): Boolean {
+    private fun fingerDown(h: Hand, id: Int, x: Float, y: Float, time: Long): Boolean {
         val g = h.game
         if (g.raiseAllowed && onRaise(h, x, y, 8f * u)) {
             if (h.raiseFinger == -1) {
@@ -649,22 +752,28 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             return true
         }
         if (!onBoard(h, x, y)) return false
+        val b = h.board
         // One finger at a time holds a tile. While one is holding, another touch takes over only
         // if it lands squarely on a tile, so two thumbs can hand over to each other, but a palm
         // on an empty part of the well, or a thumb that just misses RAISE, knocks nothing loose.
         val free = h.boardFinger == -1
         if (grabAt(h, x, y, forgiving = free)) {
             // a new hold; it takes over from any tile that was held or still travelling
-            h.boardFinger = id
-            h.fingerX = x
-            h.fingerY = y
-            h.lettingGo = false
-            h.waitingForGo = false
+            h.startAt(id, x, y, time)
         } else if (free && g.phase == Phase.COUNTDOWN) {
-            h.boardFinger = id
-            h.fingerX = x
-            h.fingerY = y
+            h.startAt(id, x, y, time)
             h.waitingForGo = true
+        } else if (free) {
+            // a tile that is still on its way down is picked up as soon as it lands
+            val col = b.colAt(x)
+            val row = floor(b.rowAt(g, y)).toInt()
+            if (row in 0 until Game.ROWS && col in 0 until Game.COLS) {
+                val t = g.grid[row][col]
+                if (t.kind != 0 && !t.isBlock && !t.frozen && (t.state == TileState.FALLING || t.state == TileState.HOVERING)) {
+                    h.startAt(id, x, y, time)
+                    h.wantId = t.id
+                }
+            }
         }
         return true
     }
@@ -698,7 +807,40 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         if (at < 0) return false
         val centre = b.cellLeft(at % Game.COLS) + b.cell / 2f
         h.gripOffset = (x - centre).coerceIn(-b.cell * 0.75f, b.cell * 0.75f)
+        h.moved = false
+        h.heading = 0
+        h.lastCol = at % Game.COLS
         return true
+    }
+
+    /** Takes hold of a tile that was touched in mid-air, now that it has landed. It keeps the grip it was touched with. */
+    private fun catchLanding(h: Hand) {
+        if (h.wantId == 0) return
+        val g = h.game
+        val at = g.locate(h.wantId)
+        if (at < 0 || h.boardFinger == -1) {
+            h.wantId = 0
+            return
+        }
+        if (!g.grab(at / Game.COLS, at % Game.COLS)) return
+        val b = h.board
+        h.wantId = 0
+        h.gripOffset = (h.downX - b.cellLeft(at % Game.COLS) - b.cell / 2f).coerceIn(-b.cell * 0.75f, b.cell * 0.75f)
+        h.moved = false
+        h.heading = 0
+        h.lastCol = at % Game.COLS
+    }
+
+    /** A finger that lifts after a short, quick, sideways move meant to swap, even if it did not go far enough to. */
+    private fun flick(h: Hand, y: Float, time: Long) {
+        val b = h.board
+        val dx = h.fingerX - h.downX
+        if (h.moved || time - h.downTime > FLICK_MILLIS || abs(dx) < b.cell * FLICK_REACH || abs(dx) < abs(y - h.downY)) return
+        val at = h.game.locate(h.game.grabbedId)
+        if (at < 0) return
+        val centre = b.cellLeft(at % Game.COLS) + b.cell / 2f
+        val wanted = h.fingerX - h.gripOffset
+        if (abs(wanted - centre) < b.cell * REACH) h.fingerX = centre + h.gripOffset + b.cell * (REACH + 0.05f) * (if (dx > 0) 1 else -1)
     }
 
     /** Works out which column the finger is asking for and tells the game. */
@@ -716,12 +858,20 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         val centre = b.cellLeft(col) + b.cell / 2f
         // Where the middle of the tile would be if it followed the finger exactly.
         val wanted = h.fingerX - h.gripOffset
-        // It has to go a little more than half a cell before the tile steps across, so a tile
-        // does not flutter on a boundary and a wobbly press does not move anything.
-        val reach = b.cell * 0.56f
+        val off = wanted - centre
+        if (col != h.lastCol) {
+            h.heading = if (col > h.lastCol) 1 else -1
+            h.lastCol = col
+            h.moved = true
+        }
+        if (abs(off) < b.cell * 0.25f) h.heading = 0
+        // It steps across a little before the finger is half-way, so it never feels late. Going back the way it came
+        // takes more, so a tile does not flutter on a boundary, and a wobbly press does not move anything.
+        val right = b.cell * (if (h.heading < 0) TURN_BACK else REACH)
+        val left = b.cell * (if (h.heading > 0) TURN_BACK else REACH)
         val target = when {
-            wanted > centre + reach -> maxOf(col + 1, b.colAt(wanted))
-            wanted < centre - reach -> minOf(col - 1, b.colAt(wanted))
+            off > right -> maxOf(col + 1, b.colAt(wanted))
+            off < -left -> minOf(col - 1, b.colAt(wanted))
             else -> col
         }.coerceIn(0, Game.COLS - 1)
         g.dragTo(target)
@@ -731,10 +881,54 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         }
     }
 
+    /**
+     * Where a held tile is drawn. The game moves tiles a whole cell at a time, but the one in the hand stays under the
+     * finger, as far as the cell beside it if it could go there, and only gives a little if it could not.
+     * [settle]: also let a tile that has been put down slide the rest of the way into its cell (once a tick).
+     */
+    private fun carry(h: Hand, settle: Boolean) {
+        val g = h.game
+        val b = h.board
+        val id = g.grabbedId
+        if (id != 0 && id != b.carriedId) {
+            b.carriedId = id
+            b.carriedX = 0f
+            h.carriedCol = -1
+        }
+        if (b.carriedId == 0) return
+        val at = g.locate(b.carriedId)
+        if (at < 0) {
+            b.carriedId = 0
+            return
+        }
+        val row = at / Game.COLS
+        val col = at % Game.COLS
+        // when it changes cells it stays where it was on the screen
+        if (h.carriedCol >= 0) b.carriedX += (h.carriedCol - col) * b.cell
+        h.carriedCol = col
+        if (id != 0) {
+            val want = h.fingerX - h.gripOffset - (b.cellLeft(col) + b.cell / 2f)
+            val side = if (want > 0) 1 else -1
+            val target = if (canGo(g, row, col + side)) want.coerceIn(-b.cell * 0.78f, b.cell * 0.78f) else side * minOf(abs(want) * 0.25f, b.cell * 0.12f)
+            // it keeps up with any finger, short of jumping
+            b.carriedX += (target - b.carriedX).coerceIn(-b.cell * 0.6f, b.cell * 0.6f)
+        } else if (settle) {
+            b.carriedX *= 0.55f
+            if (abs(b.carriedX) < 0.6f) b.carriedId = 0
+        }
+    }
+
+    private fun canGo(g: Game, row: Int, col: Int): Boolean {
+        if (col !in 0 until Game.COLS || (g.moveLimit > 0 && g.movesLeft == 0)) return false
+        val t = g.grid[row][col]
+        return !t.isBlock && !t.frozen && !t.isClearing
+    }
+
     // ------------------------------------------------------------ the clock
 
     override fun tick() {
         clock++
+        if (panel != Panel.NONE) panelAge++
         if (panel == Panel.PAUSED) return
         if (panel == Panel.NONE) {
             // two players need the screen on its side; until it is, the game waits
@@ -743,6 +937,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                 return
             }
             for (h in hands) {
+                catchLanding(h)
                 steerHeldTile(h)
                 h.game.raiseHeld = h.raiseFinger != -1
             }
@@ -751,9 +946,15 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         }
         if (game.phase == Phase.COUNTDOWN && game.countdown == Game.COUNTDOWN_FRAMES) app.sound.play(Sfx.READY)
         game.tick()
+        fight?.tick()
         tickRival()
+        for (h in hands) {
+            h.board.tick(h.game)
+            carry(h, settle = true)
+        }
         tickLesson()
         handleEvents()
+        tickArena()
         tickHint()
         tickEffects()
         when (game.phase) {
@@ -766,10 +967,48 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             Phase.GAME_OVER, Phase.STAGE_CLEAR, Phase.TIME_UP -> {
                 endFrames++
                 if (game.phase == Phase.STAGE_CLEAR && endFrames < 50 && endFrames % 5 == 0) celebrate()
-                if (endFrames == RESULT_DELAY && panel == Panel.NONE) showPanel(Panel.RESULT)
+                // a boss takes a moment longer to fall over
+                val delay = if (arena != null && game.phase == Phase.STAGE_CLEAR) RESULT_DELAY + 40 else RESULT_DELAY
+                if (endFrames == delay && panel == Panel.NONE) showPanel(Panel.RESULT)
+                // the stars go in one at a time
+                if (panel == Panel.RESULT) for (i in 0 until resultStars()) {
+                    if (panelAge == STAR_FIRST + i * STAR_EVERY) app.sound.play(Sfx.STAR, rate = 1f + 0.12f * i)
+                }
             }
             Phase.COUNTDOWN -> Unit
         }
+    }
+
+    private fun resultStars(): Int =
+        if (setup is Setup.Stage && game.phase == Phase.STAGE_CLEAR) Stages.get(setup.number).stars(game.frames) else 0
+
+    private fun tickArena() {
+        arena?.tick(clearX, clearY, board.left + board.width / 2f, board.top + board.height / 2f, onAttack = { a ->
+            showBig(a.label + "!", Palette.DANGER)
+            shake = maxOf(shake, 14)
+            if (a == Attack.SHIELD) showBanner("ONLY CHAINS AND COMBOS GET THROUGH")
+        }, onRage = {
+            showBanner(Bosses.get((setup as Setup.Boss).world).name.uppercase() + " IS FURIOUS!")
+            shake = maxOf(shake, 20)
+        })
+        if (game.shoveRows > 0) shake = maxOf(shake, 5)
+        if (cheer > 0) cheer--
+    }
+
+    /** How the mascot is taking it. */
+    private fun mood(): Mood = when {
+        game.phase == Phase.GAME_OVER -> Mood.SAD
+        game.phase == Phase.STAGE_CLEAR || game.phase == Phase.TIME_UP -> Mood.CHEER
+        panel == Panel.PAUSED -> Mood.SLEEP
+        cheer > 0 -> if (amazed) Mood.WOW else Mood.CHEER
+        game.topOccupied || game.stackHeight() >= Game.DANGER_HEIGHT -> Mood.WORRY
+        else -> Mood.HAPPY
+    }
+
+    /** It watches the tile being moved. */
+    private fun gaze(): Float {
+        val at = game.locate(game.grabbedId)
+        return if (at < 0) 0f else (at % Game.COLS - 2.5f) / 2.5f
     }
 
     /** Looks for a chain the player could start, once the board has sat untouched for a few seconds. */
@@ -800,6 +1039,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             }
             is Setup.Puzzle -> if (cleared && firstSolve) Missions.COINS_PER_PUZZLE else 0
             is Setup.Versus -> if (cleared) 15 + 10 * s.difficulty.ordinal else 0
+            is Setup.Boss -> if (cleared) Missions.bossCoins(s.world, firstSolve) else 0
             else -> minOf(50, game.score / 400) - countedCoins
         }
         countedCoins += coinsEarned
@@ -876,10 +1116,15 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                     when {
                         duel -> Unit
                         rival != null -> showBanner("FIRST TO THE TOP LOSES")
+                        arena != null -> showBanner("EVERY CLEAR IS A BLOW")
                         def == null -> Unit
                         def.goal == Goal.BREAK -> showBanner("BREAK EVERY BLOCKER")
                         def.goal == Goal.CHAINS -> showBanner("MAKE ${def.target} CHAINS")
                         def.goal == Goal.SURVIVE -> showBanner("HOLD OUT FOR " + Format.clock(def.target))
+                        def.goal == Goal.COLLECT -> showBanner("COLLECT ${def.target}", def.collect)
+                        def.goal == Goal.THAW -> showBanner("THAW EVERY FROZEN TILE")
+                        def.goal == Goal.COMBOS -> showBanner(if (def.target == 1) "CLEAR FOUR OR MORE AT ONCE" else "CLEAR FOUR OR MORE AT ONCE, ${def.target} TIMES")
+                        def.goal == Goal.RUSH -> showBanner("CLEAR ${def.target} TILES IN " + Format.clock(def.timeLimit))
                         else -> Unit
                     }
                 }
@@ -892,6 +1137,12 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                 EventType.MATCH -> {
                     val x = (board.cellLeft(e.col) + cell / 2f).coerceIn(board.left + 52f * u, board.right - 52f * u)
                     var y = board.cellTop(game, e.row) + cell * 0.2f
+                    clearX = x
+                    clearY = y
+                    if (e.b >= 2 || e.a >= 5) {
+                        cheer = 90
+                        amazed = e.b >= 4 || e.a >= 8
+                    }
                     if (e.b >= 2) {
                         popups += Popup(x, y, "×${e.b} CHAIN", Palette.TEAL, 0xFF06272A.toInt())
                         y -= 30f * u
@@ -963,6 +1214,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                     dropFingers()
                     app.prefs.clearSavedGame()
                     recordScore()
+                    (setup as? Setup.Boss)?.let { app.prefs.recordBossLoss(it.world) }
                     countRun()
                 }
                 EventType.TIME_UP -> {
@@ -982,6 +1234,14 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                     if (s is Setup.Stage) newBest = app.prefs.recordStage(s.number, game.frames)
                     val firstSolve = s is Setup.Puzzle && s.number > app.prefs.puzzlesSolved
                     if (s is Setup.Puzzle) app.prefs.recordPuzzle(s.number)
+                    if (s is Setup.Boss) {
+                        val first = !app.prefs.bossBeaten(s.world)
+                        val set = Missions.THEME_BOSS.indexOf(s.world)
+                        if (first && set >= 0 && !app.prefs.ownsTheme(set)) prize = TileArt.THEMES[set].name
+                        newBest = app.prefs.recordBossWin(s.world, game.frames)
+                        countRun(first)
+                        continue
+                    }
                     countRun(firstSolve)
                 }
             }
@@ -991,8 +1251,9 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         game.events.clear()
     }
 
-    private fun showBanner(text: String) {
+    private fun showBanner(text: String, tile: Int = 0) {
         banner = text
+        bannerTile = tile
         bannerAge = 0
     }
 
@@ -1043,8 +1304,11 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
     // ------------------------------------------------------------ drawing
 
     override fun draw(c: Canvas) {
-        ui.background(c, width, height)
+        // the finger may have moved since the last tick
+        if (panel == Panel.NONE && ui.ahead > 0f) for (h in hands) if (h.boardFinger != -1) carry(h, settle = false)
+        ui.background(c, width, height, world)
         drawReadouts(c)
+        drawMascot(c)
 
         val alarm = alarmOf(game)
         val grey = if (game.phase == Phase.GAME_OVER) minOf(Game.ROWS, endFrames / 3) else 0
@@ -1059,7 +1323,20 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         pauseButton.draw(c, ui)
         drawRival(c)
         drawCallouts(c)
+        arena?.drawOrbs(c)
         if (panel != Panel.NONE) drawPanel(c)
+    }
+
+    /** The mascot looks over the top edge of the well; on a wide screen, where there is room, it stands beside it. */
+    private fun drawMascot(c: Canvas) {
+        if (arena != null || duel) return
+        if (!wide) {
+            ui.mascot.face(c, board.right - 26f * u, board.top - 12f * u, 40f * u, mood(), clock, gaze())
+        } else if (rival == null) {
+            val room = board.bottom - cards[2].bottom
+            val size = minOf(room - 20f * u, cards[2].width() * 0.9f)
+            if (size > 40f * u) ui.mascot.draw(c, cards[2].centerX(), board.bottom - 4f * u, size, mood(), clock, gaze())
+        }
     }
 
     /** 0..1: how red a well's frame should be. */
@@ -1083,10 +1360,15 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                 readout(c, cards[1], "TIME LEFT", timeText.of((game.timeLeft + 59) / 60), null)
                 speedReadout(c)
             }
+            is Setup.Boss -> arena?.draw(c, clock, mood())
             is Setup.Stage -> {
                 readout(c, cards[0], "STAGE", stageText.of(s.number), if (bestAtStart > 0) bestTimeText.of(bestAtStart) else null)
-                readout(c, cards[1], "TIME", timeText.of(game.seconds), null)
                 val def = stageDef
+                if (def != null && def.goal == Goal.RUSH) {
+                    readout(c, cards[1], "TIME LEFT", timeText.of((game.timeLeft + 59) / 60), null, if (game.timeLeft < 600) Palette.DANGER else Palette.TEXT)
+                } else {
+                    readout(c, cards[1], "TIME", timeText.of(game.seconds), null)
+                }
                 when {
                     def != null && def.goal == Goal.BREAK ->
                         readout(c, cards[2], "BLOCKERS", countText.of(game.blockCount() + game.pendingBlocks), null)
@@ -1094,6 +1376,14 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                         readout(c, cards[2], "CHAINS", chainsText.of(minOf(game.chainSteps, def.target)), null)
                     def != null && def.goal == Goal.SURVIVE ->
                         readout(c, cards[2], "HOLD OUT", levelText.of((maxOf(0, def.target - game.frames) + 59) / 60), null)
+                    def != null && def.goal == Goal.COLLECT ->
+                        readout(c, cards[2], "COLLECT", chainsText.of(minOf(game.collected, def.target)), null, tile = def.collect)
+                    def != null && def.goal == Goal.THAW ->
+                        readout(c, cards[2], "FROZEN", countText.of(game.frozenCount()), null)
+                    def != null && def.goal == Goal.COMBOS ->
+                        readout(c, cards[2], "COMBOS", chainsText.of(minOf(game.combosMade, def.target)), null)
+                    def != null && def.goal == Goal.RUSH ->
+                        readout(c, cards[2], "TO GO", countText.of(maxOf(0, def.target - game.tilesCleared)), null)
                     game.lineRow < 0 -> readout(c, cards[2], "LINE IN", countText.of(game.linesToGo), null)
                     else -> readout(c, cards[2], "TO CLEAR", countText.of(tilesAboveLine()), null)
                 }
@@ -1146,7 +1436,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         return n
     }
 
-    private fun readout(c: Canvas, r: RectF, label: String, value: String, note: String?) {
+    private fun readout(c: Canvas, r: RectF, label: String, value: String, note: String?, color: Int = Palette.TEXT, tile: Int = 0) {
         ui.card(c, r.left, r.top, r.right, r.bottom, 12f * u)
         val pad = 10f * u
         if (note == null) {
@@ -1156,25 +1446,40 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             val size = ui.fitSize(note, 9.5f * u, r.width() - pad * 2.6f - ui.textWidth(label, 10.5f * u, ui.semi), ui.semi)
             ui.text(c, note, r.right - pad, r.top + 15f * u, size, Palette.ACCENT, Paint.Align.RIGHT, ui.semi)
         }
+        if (tile != 0) {
+            // the tile that is wanted, and how many so far
+            val k = 22f * u
+            app.art.stamp(c, tile, r.left + 7f * u, r.top + 36f * u - k / 2f, k, k, null)
+            val room = r.width() - k - 16f * u
+            ui.text(c, value, r.left + k + 11f * u + room / 2f, r.top + 36f * u, ui.fitSize(value, 22f * u, room), color)
+            return
+        }
         val size = ui.fitSize(value, 24f * u, r.width() - pad * 1.6f)
-        ui.text(c, value, r.centerX(), r.top + 36f * u, size, Palette.TEXT)
+        ui.text(c, value, r.centerX(), r.top + 36f * u, size, color)
     }
 
-    /** The strip above the well: red while time is running out at the top, teal while the stack is held still. */
+    /** The strip above the well, as far as the mascot: red while time is running out at the top, teal while the stack is held still. */
     private fun drawMeter(c: Canvas) {
         if (game.phase != Phase.PLAYING) return
         val y = board.top - 15f * u
         val h = 5f * u
+        val end = if (wide || arena != null) board.right else board.right - 54f * u
         when {
             game.topOccupied -> {
-                ui.roundRect(c, board.left, y, board.right, y + h, h / 2f, Palette.PANEL_DARK)
-                val w = board.width * game.graceFraction
+                ui.roundRect(c, board.left, y, end, y + h, h / 2f, Palette.PANEL_DARK)
+                val w = (end - board.left) * game.graceFraction
                 if (w > h) ui.roundRect(c, board.left, y, board.left + w, y + h, h / 2f, Palette.DANGER)
             }
             game.stopFrames > 0 -> {
-                ui.roundRect(c, board.left, y, board.right, y + h, h / 2f, Palette.PANEL_DARK)
-                val w = board.width * minOf(1f, game.stopFrames / 240f)
+                ui.roundRect(c, board.left, y, end, y + h, h / 2f, Palette.PANEL_DARK)
+                val w = (end - board.left) * minOf(1f, game.stopFrames / 240f)
                 if (w > h) ui.roundRect(c, board.left, y, board.left + w, y + h, h / 2f, Palette.TEAL)
+            }
+            game.hurryFrames > 0 -> {
+                // the boss is hurrying the stack along: chevrons run along the strip
+                ui.roundRect(c, board.left, y, end, y + h, h / 2f, Palette.PANEL_DARK)
+                val w = (end - board.left) * minOf(1f, game.hurryFrames / 600f)
+                if (w > h) ui.roundRect(c, board.left, y, board.left + w, y + h, h / 2f, if (clock / 6 % 2 == 0) 0xFFFF9A3D.toInt() else 0xFFFFC07A.toInt())
             }
         }
     }
@@ -1318,7 +1623,7 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         ui.roundRect(c, r.left, r.top + down, r.right, r.bottom - lip + down, radius, Palette.withAlpha(face, alpha))
         val cy = r.top + down + (r.height() - lip) / 2f
         val ink = Palette.withAlpha(Palette.TEXT_DARK, alpha)
-        val small = r.width() < 200f * u
+        val small = r.width() < 236f * u
         val labelSize = if (small) 17f * u else 21f * u
         ui.text(c, "RAISE", r.centerX(), cy - 7f * u, labelSize, ink)
         ui.text(c, "hold to bring rows up faster", r.centerX(), cy + 13f * u,
@@ -1361,11 +1666,14 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             val t = bannerAge.toFloat() / BANNER_FRAMES
             val a = if (t < 0.08f) t / 0.08f else if (t > 0.8f) (1f - t) / 0.2f else 1f
             val y = board.top + 34f * u
-            val size = ui.fitSize(banner, 16f * u, board.width - 36f * u)
-            val w = ui.textWidth(banner, size) + 28f * u
+            val extra = if (bannerTile != 0) 28f * u else 0f
+            val size = ui.fitSize(banner, 16f * u, board.width - 36f * u - extra)
+            val tw = ui.textWidth(banner, size)
+            val w = tw + 28f * u + extra
             ui.roundRect(c, cx - w / 2f, y - 17f * u, cx + w / 2f, y + 17f * u, 17f * u, Palette.withAlpha(Palette.PANEL_DARK, 0.92f * a))
             ui.roundRectLine(c, cx - w / 2f, y - 17f * u, cx + w / 2f, y + 17f * u, 17f * u, Palette.withAlpha(Palette.ACCENT, a), 1.5f * u)
-            ui.text(c, banner, cx, y, size, Palette.withAlpha(Palette.ACCENT_LIGHT, a))
+            ui.text(c, banner, cx - extra / 2f, y, size, Palette.withAlpha(Palette.ACCENT_LIGHT, a))
+            if (bannerTile != 0) app.art.stamp(c, bannerTile, cx + tw / 2f - extra / 2f + 6f * u, y - 11f * u, 22f * u, 22f * u, null, (255 * a).toInt())
         }
         val l = lesson
         if (l != null && lessonDone == 0 && panel == Panel.NONE && hand.boardFinger == -1 && hand.raiseFinger == -1 && !game.active) {
@@ -1409,8 +1717,14 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         ui.fill.color = Palette.SHADE
         c.drawRect(0f, 0f, width, height, ui.fill)
         val r = panelRect
-        ui.card(c, r.left, r.top, r.right, r.bottom, 20f * u)
         val cx = r.centerX()
+        // it springs open
+        val t = minOf(1f, panelAge / 9f)
+        val k = if (t >= 1f) 1f else 0.86f + 0.14f * t + 0.05f * sin(t * PI.toFloat())
+        c.save()
+        c.scale(k, k, cx, r.centerY())
+        drawPanelGuests(c, r)
+        ui.card(c, r.left, r.top, r.right, r.bottom, 20f * u)
         if (panel == Panel.PAUSED) {
             ui.text(c, "PAUSED", cx, r.top + 34f * u, 26f * u, Palette.TEXT)
             if (duel && !wide) {
@@ -1421,6 +1735,18 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
             drawResult(c, r, cx)
         }
         for (b in buttons) if (b !== pauseButton) b.draw(c, ui)
+        c.restore()
+    }
+
+    /** The mascot stands on top of the panel, and so does the boss after a fight, if there is room up there. */
+    private fun drawPanelGuests(c: Canvas, r: RectF) {
+        val room = r.top - safe.top - 4f * u
+        val size = minOf(78f * u, room)
+        if (size < 34f * u) return
+        ui.mascot.draw(c, r.left + 52f * u, r.top + 4f * u, size, mood(), clock, if (arena != null) 1f else 0f)
+        val f = fight ?: return
+        val k = minOf(size * 1.25f, room)
+        ui.bosses.draw(c, f.def.world, r.right - 62f * u, r.top + 5f * u, k, clock, if (f.isDown) BossPose(down = 1f) else BossPose())
     }
 
     private fun drawResult(c: Canvas, r: RectF, cx: Float) {
@@ -1474,10 +1800,28 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
                     highlight = newBest
                 } else {
                     title = "STAGE ${s.number}"
-                    bigLabel = "THE STACK REACHED THE TOP"
+                    bigLabel = if (game.outOfTime) "OUT OF TIME" else "THE STACK REACHED THE TOP"
                     big = Format.clock(game.frames)
                     bestLine = if (best > 0) "BEST " + Format.clockTenths(best) else "NOT CLEARED YET"
                 }
+            }
+            is Setup.Boss -> {
+                val f = fight
+                val name = Bosses.get(s.world).name
+                if (cleared) {
+                    title = "$name is beaten!"
+                    bigLabel = "WORLD ${s.world} IS YOURS"
+                    big = Format.clockTenths(game.frames)
+                    bestLine = if (newBest) "NEW BEST TIME!" else "BEST " + Format.clockTenths(app.prefs.bestBossFrames(s.world))
+                    highlight = newBest
+                } else {
+                    title = "$name wins"
+                    bigLabel = "HEALTH IT HAD LEFT"
+                    big = if (f == null) "" else "${maxOf(1, f.health * 100 / f.maxHealth)}%"
+                    bestLine = if (tiredness(s.world) > 0) "It is tiring: next time it starts ${tiredness(s.world)}% weaker" else ""
+                }
+                labels = arrayOf("TIME", "BEST COMBO", "BEST CHAIN")
+                values = arrayOf(Format.clock(game.frames), game.maxCombo.toString(), "×" + game.maxChain)
             }
             is Setup.Puzzle -> {
                 val def = Puzzles.get(s.number)
@@ -1524,7 +1868,11 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         ui.text(c, title, cx, r.top + 34f * u, ui.fitSize(title, 26f * u, r.width() - 32f * u), titleColor)
         if (stars >= 0) {
             for (i in 0 until 3) {
-                ui.icon(c, Icon.STAR, cx + (i - 1) * 26f * u, r.top + 65f * u, 22f * u, if (i < stars) Palette.ACCENT else Palette.PANEL_LIGHT)
+                val x = cx + (i - 1) * 30f * u
+                ui.icon(c, Icon.STAR, x, r.top + 65f * u, 24f * u, Palette.PANEL_LIGHT)
+                // each one drops in from large
+                val t = (panelAge - STAR_FIRST - i * STAR_EVERY) / 8f
+                if (i < stars && t >= 0f) ui.icon(c, Icon.STAR, x, r.top + 65f * u, 24f * u * (1f + 0.9f * maxOf(0f, 1f - t)), Palette.ACCENT)
             }
         } else {
             ui.text(c, bigLabel, cx, r.top + 66f * u, ui.fitSize(bigLabel, 11f * u, r.width() - 32f * u, ui.semi), Palette.TEXT_DIM, face = ui.semi)
@@ -1542,7 +1890,15 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
         }
         var y = r.top + 198f * u
         if (coinsEarned > 0) {
-            ui.text(c, "+$coinsEarned COINS", cx, y, 13f * u, Palette.ACCENT)
+            val text = "+$coinsEarned"
+            val w = ui.textWidth(text, 15f * u)
+            ui.icon(c, Icon.COIN, cx - w / 2f - 3f * u, y, 15f * u, Palette.ACCENT)
+            ui.text(c, text, cx + 9f * u, y, 15f * u, Palette.ACCENT)
+            y += 20f * u
+        }
+        prize?.let {
+            val text = "NEW TILES: ${it.uppercase()} (IN THE SHOP)"
+            ui.text(c, text, cx, y, ui.fitSize(text, 13f * u, r.width() - 28f * u), Palette.TEAL)
             y += 20f * u
         }
         if (missionsDone.isNotEmpty()) {
@@ -1553,6 +1909,18 @@ class PlayScene(app: App, val setup: Setup, private val fixedSeed: Long? = null,
 
     private companion object {
         const val RESULT_DELAY = 75
+
+        /** When the first star of a result goes in, in frames, and how long after each the next. */
+        const val STAR_FIRST = 14
+        const val STAR_EVERY = 13
+
+        /** How far a finger has to go before the tile steps across, in cells, and how far to step back the way it came. */
+        const val REACH = 0.40f
+        const val TURN_BACK = 0.72f
+
+        /** A touch this short, that went at least this far (in cells), swaps even if it did not reach [REACH]. */
+        const val FLICK_MILLIS = 180L
+        const val FLICK_REACH = 0.18f
         const val POPUP_FRAMES = 64
         const val BANNER_FRAMES = 150
         const val GO_FRAMES = 40
